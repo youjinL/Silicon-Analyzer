@@ -1,0 +1,259 @@
+"""Business regressions exercised through the same HTTP endpoints as the workbench."""
+import csv
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from openpyxl import Workbook, load_workbook
+
+import app as service
+import database as db
+from backup import backup
+
+
+class WorkbenchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.env = patch.multiple(db, HOME=root, ARCHIVE=root/"archive", PG="")
+        self.env.start()
+        service.setup()
+        self.client = service.app.test_client()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def upload(self, data, filename="lot.csv", opts="{}"):
+        response = self.client.post("/api/preview", data={"options":opts,"file":(io.BytesIO(data),filename)})
+        response.request.input_stream.close()
+        return response
+
+    def commit(self, draft, **overrides):
+        args = {"token":draft["token"],"project":"P","test_type":"DFT AC Test",**overrides}
+        receipt = self.client.post("/api/submit", json=args)
+        self.assertEqual(receipt.status_code,200,receipt.get_data(as_text=True))
+        while db.work_one():
+            pass
+        return self.client.get("/api/jobs/"+args["token"]).json
+
+    def analysis(self, groups, **opts):
+        result = self.client.post("/api/analyze",json={"groups":groups,**opts})
+        self.assertEqual(result.status_code,200,result.get_data(as_text=True)[:300])
+        return result.json
+
+    def test_reference_retest_and_snapshot(self):
+        data=(db.ROOT/"example_data.csv").read_bytes()
+        preview=self.upload(data).json
+        self.assertEqual((preview["n"],preview["dies"],preview["quality"]["valid"]),(3024,72,217728))
+        self.assertEqual(self.commit(preview)["state"],"completed")
+        self.assertEqual(self.commit(preview)["state"],"completed")
+        g={"run":preview["token"],"row":12,"unit":"MHz","low":"520"}
+        snapshot=self.analysis([g])
+        hits=[p for p in snapshot["groups"][0]["points"] if p["status"]=="Fail"]
+        self.assertEqual([(p["pid"],p["die_x"],p["die_y"]) for p in hits],[("PID-18",-5,-2)])
+        second=self.analysis([{**g,"low":"530"}])
+        self.assertEqual(second["groups"][0]["counts"],{"Pass":62,"Fail":10})
+        self.assertEqual(sum("rank" in p for p in second["groups"][0]["points"]),72)
+        only=self.analysis([{**g,"low":"530"}],rerank=True)
+        self.assertEqual(sum("rank" in p for p in only["groups"][0]["points"]),10)
+        fail_ids=[p["record_id"] for p in hits]
+        for fmt in ("csv","xlsx"):
+            response=self.client.post("/api/export",json={"snapshot":snapshot["snapshot"],"ids":fail_ids,"format":fmt})
+            self.assertEqual(response.status_code,200)
+            if fmt=="xlsx":
+                wb=load_workbook(io.BytesIO(response.data),read_only=True)
+                head,row=list(wb["Measurements"].values)
+                out=dict(zip(head,row))
+                self.assertIsInstance(out["value"],float)
+                wb.close()
+            else:
+                out,=list(csv.DictReader(io.StringIO(response.data.decode("utf-8-sig"))))
+            self.assertEqual(out["pid"],"PID-18")
+            self.assertEqual(float(out["low_limit"]),520)
+        other=self.upload(data).json
+        self.assertEqual(self.commit(other)["state"],"failed")
+        self.assertEqual(self.commit(other,postfix="R2")["state"],"completed")
+        self.assertEqual(len(self.client.get("/api/catalog").json),2)
+
+    def test_pooled_dc_curves_and_source_export(self):
+        draft=self.upload((db.ROOT/"example_data_DC.csv").read_bytes(),"dc.csv").json
+        self.assertEqual(self.commit(draft,test_type="DFT DC Test")["state"],"completed")
+        run=draft["token"]
+        params=self.client.get("/api/parameters/"+run).json
+        def groups(indices):
+            return [dict(run=run,curve=vt,unit="vol.",rows=[
+                p["rownum"] for p in params if p["name"].split("_")[-4]==vt and
+                p["name"].split("_")[-3] in indices]) for vt in ("EL","S","L","UL","ULLL","LLL")]
+        for indices,n in [("0123",288),("01",144)]:
+            gs=groups(indices);gs[0]["rows"].append(gs[0]["rows"][0])
+            view=self.analysis(gs)
+            for g in view["groups"]:
+                pts=sorted(g["points"],key=lambda p:p["rank"])
+                self.assertEqual([p["rank"] for p in pts],list(range(1,n+1)))
+                self.assertEqual(pts[0]["probability"],.5/n)
+                self.assertEqual([float(p["value"]) for p in pts],sorted(float(p["value"]) for p in pts))
+                self.assertEqual(len({p["pid"] for p in pts}),72)
+                self.assertEqual(len({p["record_id"] for p in pts}),n)
+        group=view["groups"][0]
+        resp=self.client.post("/api/export",json={"snapshot":view["snapshot"],"group_ids":{
+            "0":[p["record_id"] for p in group["points"]]}})
+        exported=list(csv.DictReader(io.StringIO(resp.data.decode("utf-8-sig"))))
+        self.assertEqual(len(exported),144)
+        self.assertEqual({p["curve"] for p in exported},{"EL"})
+        self.assertEqual(len({p["raw_parameter"] for p in exported}),2)
+        self.assertEqual(len({p["source_cell"] for p in exported}),144)
+        self.assertEqual(self.client.post("/api/analyze",json={"groups":[dict(gs[0],unit="Hz")]}).status_code,400)
+
+    def test_metric_library_and_confirmed_whole_wafer_delete(self):
+        raw=b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nfirst,Hz,10\nsecond,Hz,20\n"
+        def publish(data=raw,**options):
+            draft=self.upload(data).json
+            self.assertEqual(self.commit(draft,**options)["state"],"completed")
+            return draft["token"]
+        run=publish()
+        other=publish(project="Other")
+        url="/api/custom-metrics/"+run
+        definition={"name":"combined","rows":[4,5],"unit":"Hz"}
+        metric_id=self.client.post(url,json=definition).json["id"]
+        self.assertEqual(self.client.get(url).json[0]["rows"],[4,5])
+        self.assertEqual(self.client.post(url,json=definition).status_code,400)
+        self.assertEqual(self.client.get("/api/custom-metrics/"+other).json,[])
+        self.client.post(url+"/"+metric_id+"/delete",json={})
+        self.assertEqual(self.client.get(url).json,[])
+        self.assertEqual(len(self.client.get("/api/parameters/"+run).json),2)
+        self.client.post(url,json=definition)
+        g={"run":run,"row":4}
+        self.assertEqual(len(self.analysis([g]*20)["groups"]),20)
+        self.assertEqual(self.client.post("/api/analyze",json={"groups":[g]*21}).status_code,400)
+        wafer="/api/wafer/"+run
+        old=self.client.get(wafer+"/deletion").json
+        publish(postfix="R2");publish(revise=True);publish(test_type="DFT DC Test")
+        self.assertEqual(self.client.post(wafer+"/delete",json={}).status_code,400)
+        self.assertEqual(self.client.post(wafer+"/delete",json=old).status_code,400)
+        self.client.post("/api/views",json={"name":"mixed","groups":[g,{"run":other,"row":5}]})
+        scope=self.client.get(wafer+"/deletion").json
+        self.assertEqual((len(scope["tests"]),len(scope["runs"]),len(scope["revisions"])),(2,3,4))
+        self.assertEqual(self.client.post(wafer+"/delete",json=scope).status_code,200)
+        self.assertEqual([r["id"] for r in self.client.get("/api/catalog").json],[other])
+        self.assertEqual(self.client.get(url).json,[])
+        self.assertEqual(self.client.get("/api/views").json[0]["groups"],[{"run":other,"row":5}])
+        self.assertEqual(self.client.post("/api/analyze",json={"groups":[g]}).status_code,400)
+
+    def test_excel_conflicts_revision_and_unknown(self):
+        wb=Workbook();ws=wb.active;ws.title="AC"
+        for r in [["Unit","Parameter","Cell Name","PID-2","PID-1"],["","LOT_ID","","L","L"],
+                  ["","WAFER_ID","","W","W"],["","DIE_X","",1,0],["","DIE_Y","",0,0],
+                  ["Hz","ND2_Measure","C","10.0000000000000001","10.0"],
+                  ["%","ratio","C","ERR",None]]:
+            ws.append(r)
+        buf=io.BytesIO();wb.save(buf)
+        opts='{"columns":{"Cell Name":"cell"},"overrides":{"#6":{"metric":"speed"}}}'
+        d=self.upload(buf.getvalue(),"A.xlsx",opts).json
+        self.assertEqual(d["quality"],{"valid":2,"missing":1,"invalid":1})
+        self.assertEqual(self.commit(d)["state"],"completed")
+        g={"run":d["token"],"row":6,"high":"10"}
+        b={"run":d["token"],"row":7,"low":"0"}
+        result=self.analysis([g,b])
+        self.assertEqual(result["groups"][0]["counts"],{"Pass":1,"Fail":1})
+        self.assertEqual(result["groups"][0]["attrs"]["cell"],"C")
+        self.assertEqual([s["status"] for s in result["dies"]],["Fail","Unknown"])
+        revision=self.upload(buf.getvalue(),"A.xlsx").json
+        self.assertEqual(self.commit(revision,revise=True)["state"],"completed")
+        catalog=self.client.get("/api/catalog").json
+        self.assertEqual([r["version"] for r in catalog],[1,2])
+        self.assertEqual(catalog[0]["latest"],2)
+        self.assertEqual(self.analysis([g])["groups"][0]["common"]["metric"],"speed")
+        new=self.analysis([{**g,"run":revision["token"]}])["groups"][0]["common"]
+        self.assertEqual(new["metric"],"ND2_Measure")
+        self.assertEqual(new["run_id"],g["run"])
+        self.assertNotEqual(new["revision_id"],g["run"])
+
+    def test_bad_identity_cancel_and_invalid_rule(self):
+        raw=b"Parameter,PID-1,PID-2\nLOT_ID,L,L\nWAFER_ID,W,Z\nM,0,10\n"
+        self.assertEqual(self.upload(raw).status_code,400)
+        d=self.upload(raw.replace(b"W,Z",b"W,W")).json
+        self.client.post("/api/submit",json={"token":d["token"],"project":"P","test_type":"T"})
+        self.assertEqual(self.client.post("/api/jobs/"+d["token"]+"/cancel").json["state"],"canceled")
+        self.assertFalse(db.work_one())
+        self.assertEqual(self.client.get("/api/catalog").json,[])
+        good=self.upload(raw.replace(b"W,Z",b"W,W")).json
+        self.commit(good)
+        invalid=self.client.post("/api/analyze",json={"groups":[{"run":good["token"],"row":4,"low":"1","high":"0"}]})
+        self.assertEqual(invalid.status_code,400)
+        ok=self.analysis([{"run":good["token"],"row":4}])
+        self.assertEqual(ok["groups"][0]["counts"],{"Unknown":2})
+
+    def test_legacy_import_states_upgrade_and_resume(self):
+        raw=b"Parameter,PID-1\nLOT_ID,L\nWAFER_ID,W\nM,9\n"
+        legacy_states = (
+            ("\u6392\u961f", "queued"),
+            ("\u89e3\u6790\u4e2d", "processing"),
+            ("\u5b8c\u6210", "completed"),
+            ("\u5931\u8d25", "failed"),
+            ("\u5df2\u53d6\u6d88", "canceled"),
+        )
+        tokens = {}
+        for legacy, state in legacy_states:
+            token = self.upload(raw).json["token"]
+            db.submit(token, dict(project=state, test_type="DFT DC Test", postfix=""))
+            with db.session(write=True) as conn:
+                conn.execute("UPDATE jobs SET state=? WHERE id=?", (legacy, token))
+            tokens[state] = token
+        service.setup()
+        service.setup()
+        for state, token in tokens.items():
+            self.assertEqual(self.client.get("/api/jobs/"+token).json["state"], state)
+        self.assertTrue(db.work_one())
+        self.assertTrue(db.work_one())
+        self.assertFalse(db.work_one())
+        self.assertEqual({item["project"] for item in self.client.get("/api/catalog").json},
+                         {"queued", "processing"})
+
+    def test_delete_saved_view_by_owner_and_id(self):
+        draft=self.upload(b"Parameter,PID-1\nWAFER_ID,W\nLOT_ID,L\nM,9\n").json
+        self.commit(draft)
+        other=service.app.test_client()
+        def save(client,low):
+            view={"name":"review","groups":[{"run":draft["token"],"row":4,"low":low}]}
+            self.assertEqual(client.post("/api/views",json=view).status_code,200)
+            return view
+        keep=save(self.client,"8")
+        target=save(self.client,"10")
+        peer=save(other,"11")
+        entries=self.client.get("/api/views?entries=1").json
+        entry,=[e for e in entries if e["settings"]==target]
+        url="/api/views/"+entry["id"]
+        self.assertEqual(self.client.delete(url,headers={"Sec-Fetch-Site":"cross-site"}).status_code,403)
+        self.assertEqual(other.delete(url).status_code,204)
+        self.assertEqual(service.app.test_client().delete(url).status_code,204)
+        self.assertEqual(len(self.client.get("/api/views").json),2)
+        self.assertEqual(self.client.delete(url).status_code,204)
+        self.assertEqual(self.client.delete(url).status_code,204)
+        self.assertEqual(self.client.get("/api/views").json,[keep])
+        self.assertEqual(other.get("/api/views").json,[peer])
+        self.assertEqual(self.analysis(keep["groups"])["groups"][0]["counts"],{"Pass":1})
+        last,=self.client.get("/api/views?entries=1").json
+        self.assertEqual(self.client.delete("/api/views/"+last["id"]).status_code,204)
+        self.assertEqual(self.client.get("/api/views?entries=1").json,[])
+
+    def test_restore_saved_view_and_export(self):
+        draft=self.upload(b"Parameter,PID-1\nWAFER_ID,W\nLOT_ID,L\nM,9\n").json
+        self.commit(draft)
+        settings={"name":"saved","groups":[{"run":draft["token"],"row":4,"low":"10"}]}
+        snap=self.analysis(settings["groups"])["snapshot"]
+        self.assertEqual(self.client.post("/api/views",json=settings).status_code,200)
+        dest=db.HOME/"restored"
+        backup(dest)
+        with patch.multiple(db,HOME=dest,ARCHIVE=dest/"archive"):
+            service.setup()
+            self.assertEqual(self.client.get("/api/views").json,[settings])
+            csvdata=self.client.post("/api/export",json={"snapshot":snap}).data
+            row,=list(csv.DictReader(io.StringIO(csvdata.decode("utf-8-sig"))))
+            self.assertEqual((row["pid"],row["value"],row["status"]),("PID-1","9","Fail"))
+
+
+if __name__=="__main__":
+    unittest.main()

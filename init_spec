@@ -1,0 +1,11 @@
+# Initial Product Requirements
+
+Build a tool for storing, managing, and analyzing silicon data from digital chips.
+
+1. **Import CSV and Excel files.** Use `example_data.csv` in the project directory as a reference. Cell and design names vary by project and device under test, so a single naming rule cannot cover all files. Engineers may preprocess source files by adding explicit columns for attributes such as cell name, test speed, drive strength, VT type, and cell height. Support both source and preprocessed data. Each file represents one wafer. Import multiple wafers as a batch of separate files and read the lot identifier from the data when available.
+2. **Parse and store measurements for later retrieval and analysis.** Organize the catalog by project (for example, N3C or N4E), test type (DV test, DFT Chain Test, DFT DC Test, or DFT AC Test), and wafer lot. A different catalog structure may be used if it makes the data easier to find.
+3. **Filter data and plot a P-chart or wafer map.** The P-chart is a normal probability plot with ordered measurement values on the horizontal axis and normal probability on the vertical axis. Use it to inspect an overall distribution, its linearity, and its tails. The wafer map uses Die X and Die Y to show where failed or selected points occur and to help identify spatial patterns. Link selections between the two plots.
+4. **Compare results across projects, test types, and wafers.** For example, compare the absolute values and P-chart trends for the same design or ring cell from N3C and N4C DFT Chain Test. Generate plots directly when the selected data exist. Use comparable axis ranges and consistent colors where appropriate. To check comparability, parse and store test conditions with the file. Chain Test data need the project, wafer ID, design or cell type, attributes such as cell height, function, and VT, and the actual ATE test speed.
+5. **Export selected test results to Excel or CSV.** Engineers should be able to use the application as a data catalog and send selected records to other tools, such as JMP, for additional plots.
+
+The planning phase should review relevant existing applications on GitHub or the web where helpful. Clarify requirements with the product owner, then write a hierarchical development specification before implementing the application.
