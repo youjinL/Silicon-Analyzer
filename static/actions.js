@@ -1,6 +1,8 @@
 "use strict";
 function setImportPreview(msg){text("previewInfo",msg);}
 let fileIndex=0;
+const presetTestTypes=Array.from(el("testTypes").options,option=>option.value);
+const importTestType=()=>el("test").value.trim();
 function batchInfo(){
   const files=el("upload").files;
   text("batchInfo",files.length?(fileIndex+1)+" / "+files.length+" "+files[fileIndex].name:"");
@@ -10,10 +12,17 @@ function lockImport(locked){
 }
 function resetPreview(){model.preview=null;el("publish").disabled=true;setImportPreview("");}
 function templateDefault(){
-  const old=model.runs.findLast(r=>r.project===el("project").value.trim()&&r.test_type===el("test").value);
-  if(old){
-    el("template").value=old.options.template||"";
-    el("columns").value=JSON.stringify(old.options.columns||{});
+  const old=model.runs.findLast(r=>r.project===el("project").value.trim()&&r.test_type===importTestType());
+  const defaults=old?.options;
+  for(const [id,value] of [["template",defaults?.template||""],["columns",JSON.stringify(defaults?.columns||{})]]){
+    const field=el(id);
+    if(defaults){
+      field.value=value;
+      field.dataset.importDefault=value;
+    }else{
+      if(field.value===field.dataset.importDefault)field.value="";
+      delete field.dataset.importDefault;
+    }
   }
   resetPreview();
 }
@@ -22,7 +31,7 @@ const formOptions=()=>({sheet:el("sheet").value.trim(),header:el("headerRow").va
   delimiter:el("delimiter").value==="tab"?"\t":el("delimiter").value,
   columns:JSON.parse(el("columns").value||"{}"),overrides:JSON.parse(el("overrides").value||"{}")});
 function previousRuns(){
-  return model.runs.filter(r=>r.project===el("project").value.trim()&&r.test_type===el("test").value&&
+  return model.runs.filter(r=>r.project===el("project").value.trim()&&r.test_type===importTestType()&&
      r.lot===el("lot").value.trim()&&r.wafer===el("wafer").value.trim());
 }
 async function preview(){
@@ -44,10 +53,12 @@ async function preview(){
 }
 async function publish(e){
   e.preventDefault();if(!model.preview)return;
+  const testType=importTestType();
+  if(!testType){setImportPreview("Enter a test type.");el("test").focus();return;}
   const token=model.preview.token;
   el("publish").disabled=true;
   const args={token};for(const k of ["lot","wafer","project","postfix"])args[k]=el(k).value.trim();
-  args.test_type=el("test").value;args.revise=el("importMode").value==="revise";
+  args.test_type=testType;args.revise=el("importMode").value==="revise";
   lockImport(true);
   try{
     let state=await (await post("/api/submit",args)).json();
@@ -77,8 +88,12 @@ function autoMatch(p,run){
   const sameName=a.name===p.name&&ra.project===rb.project&&ra.test_type===rb.test_type;
   const sameMetric=a.attrs.metric&&a.attrs.metric===p.attrs.metric;
   if(!sameName&&!sameMetric)return false;
-  const required={"DFT DC Test":["pin","bias"],"DFT AC Test":["pattern","actual_speed"],"DFT Chain Test":["actual_speed"]};
-  for(const key of new Set([...(required[ra.test_type]||[]),...(required[rb.test_type]||[])])){
+  const required=new Map([
+    ["DFT DC Test",["pin","bias"]],
+    ["DFT AC Test",["pattern","actual_speed"]],
+    ["DFT Chain Test",["actual_speed"]]
+  ]);
+  for(const key of new Set([...(required.get(ra.test_type)||[]),...(required.get(rb.test_type)||[])])){
     if(!a.attrs[key]||a.attrs[key]!==p.attrs[key])return false;
   }
   const ignore=new Set(["highl","lowl","tests#"]);
@@ -186,11 +201,16 @@ async function showSaved(){
   }
   dialog.showModal();
 }
-el("import").onclick=()=>el("importDialog").showModal();
+el("import").onclick=()=>{
+  const types=new Set([...presetTestTypes,...model.runs.map(run=>run.test_type)]);
+  el("testTypes").replaceChildren(...Array.from(types,type=>new Option(type,type)));
+  el("importDialog").showModal();
+};
 el("preview").onclick=preview;el("importForm").onsubmit=publish;
 for(const id of ["upload","headerRow","nameCol","template","sheet","encoding","delimiter","columns","overrides"])el(id).oninput=resetPreview;
 el("upload").onchange=()=>{fileIndex=0;batchInfo();resetPreview();};
 el("project").onchange=templateDefault;el("test").onchange=templateDefault;
+el("test").oninput=resetPreview;
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 el("findRun").oninput=drawTree;el("findMetric").oninput=()=>{if(current())fillMapChoices();};
 el("metric").onchange=report(async()=>{

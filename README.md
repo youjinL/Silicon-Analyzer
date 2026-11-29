@@ -35,7 +35,7 @@ Select a wafer and a metric, then open **P-chart Builder**. A curve can include 
 
 ## File Format and Import Preview
 
-Select one or more CSV or XLSX files, enter the project, choose the test type, and click **Preview File**. Each file represents one wafer. You can specify the worksheet, header row, metric name column, CSV encoding, and delimiter. The importer identifies PID columns by name and retains source coordinates. For workbook formulas it reads the cached result. A formula without a cached result counts as missing.
+Select one or more CSV or XLSX files and enter the project. In **Test Type**, choose a suggestion or type a custom name, then click **Preview File**. Each file represents one wafer. You can specify the worksheet, header row, metric name column, CSV encoding, and delimiter. The importer identifies PID columns by name and retains source coordinates. For workbook formulas it reads the cached result. A formula without a cached result counts as missing.
 
 Attributes can come from a naming template, an explicit column, or a manual override. Each source takes precedence over the preceding one.
 
