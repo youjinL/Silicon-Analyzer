@@ -1,6 +1,7 @@
 "use strict";
 // Work in chart pixels so large selections do not create another Plotly trace or materialize Plotly event objects per point.
 function tracePixels(div,trace){
+  if(!trace.customdata)return null;
   const layout=div._fullLayout;
   const x=layout?.["xaxis"+(trace.xaxis||"x").slice(1)],y=layout?.["yaxis"+(trace.yaxis||"y").slice(1)];
   if(!x||!y||trace.visible==="legendonly"||trace.visible===false)return null;
@@ -14,7 +15,13 @@ function paintSelection(div){
   if(canvas.height!==height)canvas.height=height;
   const ctx=canvas.getContext("2d");ctx.clearRect(0,0,width,height);
   if(!model.selected.size)return;
-  ctx.strokeStyle="#ac6900";ctx.lineWidth=1.6;
+  const panels=new Set();
+  for(const t of div.data||[]){
+    const a=tracePixels(div,t);if(!a||panels.has(a.x))continue;
+    panels.add(a.x);
+    ctx.fillStyle="rgba(255,255,255,.76)";
+    ctx.fillRect(a.left,a.top,a.right-a.left,a.bottom-a.top);
+  }
   for(const t of div.data||[]){
     const a=tracePixels(div,t);if(!a)continue;
     const size=t.marker.size||6;
@@ -22,16 +29,51 @@ function paintSelection(div){
     for(let i=0;i<t.x.length;i++){
       if(!t.customdata[i].ids.some(id=>model.selected.has(id)))continue;
       const x=a.left+a.x.d2p(t.x[i]),y=a.top+a.y.d2p(t.y[i]);
-      if(div.id==="map")ctx.strokeRect(x-size/2,y-size/2,size,size);
-      else{
-        ctx.beginPath();ctx.arc(x,y,size/2+1.5,0,2*Math.PI);ctx.stroke();
-      }
+      ctx.fillStyle=Array.isArray(t.marker.color)?t.marker.color[i]:t.marker.color;
+      ctx.beginPath();
+      if(div.id==="map")ctx.rect(x-size/2,y-size/2,size,size);
+      else ctx.arc(x,y,Math.max(3,size/2+1),0,2*Math.PI);
+      ctx.fill();ctx.strokeStyle="white";ctx.lineWidth=3;ctx.stroke();
+      ctx.strokeStyle="#172e40";ctx.lineWidth=1.5;ctx.stroke();
     }
     ctx.restore();
   }
 }
 function refreshSelection(){
   model.tablePage=0;table();for(const id of ["map","prob"])paintSelection(el(id));
+  updateObservationPicker();updateHideButton();
+}
+function updateObservationPicker(){
+  const field=el("observation"),sel=el("observationPid");
+  field.hidden=true;
+  if(!model.selected.size||!model.result)return;
+  // Restrict the PID chooser to one die and the records represented by its visible cell(s).
+  const ids=new Set();
+  let position=null;
+  for(const trace of el("map").data||[]){
+    for(const [i,point] of trace.customdata.entries()){
+      if(!point.ids.some(id=>model.selected.has(id)))continue;
+      const key=JSON.stringify([point.ids[0].split(":")[0],trace.x[i],trace.y[i]]);
+      if(position!==null&&key!==position)return;
+      position=key;for(const id of point.ids)ids.add(id);
+    }
+  }
+  if(ids.size<2||[...model.selected].some(id=>!ids.has(id)))return;
+  const byPid=new Map();
+  for(const g of model.result.groups)for(const p of g.points){
+    if(!ids.has(p.record_id))continue;
+    if(!byPid.has(p.pid))byPid.set(p.pid,new Set());
+    byPid.get(p.pid).add(p.record_id);
+  }
+  if(byPid.size<2)return;
+  sel.replaceChildren();option(sel,"all","All "+byPid.size+" PIDs");
+  for(const [pid,records] of byPid){
+    option(sel,pid,pid);
+    if(records.size===model.selected.size&&[...records].every(id=>model.selected.has(id)))sel.value=pid;
+  }
+  if(model.selected.size!==ids.size&&sel.value==="all")sel.selectedIndex=-1;
+  sel.onchange=()=>{model.selected=new Set(byPid.get(sel.value)||ids);refreshSelection();};
+  field.hidden=false;
 }
 function choosePoints(ids,event,box=false){
   const additive=event?.ctrlKey||event?.metaKey;
@@ -76,8 +118,10 @@ function enableSelection(div){
         const x=a.left+a.x.d2p(t.x[i]),y=a.top+a.y.d2p(t.y[i]);
         if(box){if(x>=x1&&x<=x2&&y>=y1&&y<=y2)for(const id of t.customdata[i].ids)ids.add(id);}
         else if(x>=a.left&&x<=a.right&&y>=a.top&&y<=a.bottom){
-          const distance=(x-end.x)**2+(y-end.y)**2;
-          if(distance<best&&distance<=Math.max(7,(t.marker.size||6)/2)**2){best=distance;closest=t.customdata[i];}
+          const dx=x-end.x,dy=y-end.y,distance=dx*dx+dy*dy;
+          const radius=Math.max(7,(t.marker.size||6)/2);
+          const hit=div.id==="map"?Math.max(Math.abs(dx),Math.abs(dy))<=radius:distance<=radius*radius;
+          if(hit&&distance<best){best=distance;closest=t.customdata[i];}
         }
       }
     }

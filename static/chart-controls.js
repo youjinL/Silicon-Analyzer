@@ -121,3 +121,63 @@ el("pointSize").oninput=()=>{
     paintSelection(plot);
   }));
 };
+
+function selectedChartIds(){
+  const ids=new Set();
+  if(model.selected.size)for(const t of el("prob").data||[]){
+    if(t.visible===false||t.visible==="legendonly")continue;
+    for(const p of t.customdata||[])for(const id of p.ids)if(model.selected.has(id))ids.add(id);
+  }
+  return ids;
+}
+function updateHideButton(){
+  el("hidePoints").disabled=!model.ready||!selectedChartIds().size;
+}
+async function hideSelectedPoints(){
+  if(!model.ready)return;
+  for(const id of selectedChartIds())probabilityView.hidden.add(id);
+  model.selected.clear();await render();
+}
+async function resetProbability(){
+  if(!model.ready)return;
+  probabilityView.hidden.clear();probabilityView.reset++;
+  await render();
+}
+el("legendPosition").onchange=report(render);
+el("hidePoints").onclick=report(hideSelectedPoints);
+el("prob").addEventListener("keydown",report(async e=>{
+  if(e.key==="Delete"&&!el("hidePoints").disabled){e.preventDefault();await hideSelectedPoints();}
+}));
+
+const grip=el("resizeChart"),figure=grip.closest(".figure"),figures=figure.parentElement;
+let sizing=null;
+function sizeChart(width,height){
+  const total=figures.clientWidth;
+  const max=matchMedia("(max-width:640px)").matches?total:total-Math.min(total*.35,210);
+  figures.style.setProperty("--prob-width",Math.min(max,Math.max(Math.min(240,max),width))+"px");
+  figures.style.setProperty("--chart-height",Math.max(240,height)+"px");
+}
+grip.onpointerdown=e=>{
+  if(e.button!==0)return;
+  sizing={x:e.clientX,y:e.clientY,w:figure.offsetWidth,h:el("prob").clientHeight,
+    stacked:getComputedStyle(figures).display==="block"};
+  grip.setPointerCapture(e.pointerId);e.preventDefault();
+};
+grip.onpointermove=e=>{
+  if(sizing)sizeChart(sizing.w+sizing.x-e.clientX,sizing.h+(e.clientY-sizing.y)/(sizing.stacked?2:1));
+};
+grip.onlostpointercapture=()=>{sizing=null;};
+grip.onkeydown=e=>{
+  const delta={ArrowLeft:[16,0],ArrowRight:[-16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
+  if(delta){e.preventDefault();sizeChart(figure.offsetWidth+delta[0],el("prob").clientHeight+delta[1]);}
+};
+const plotResize=new ResizeObserver(entries=>{
+  for(const {target:plot,contentRect} of entries){
+    const layout=plot._fullLayout;
+    if(!layout||!contentRect.width||!contentRect.height)continue;
+    if(Math.abs(layout.width-contentRect.width)>.5||Math.abs(layout.height-contentRect.height)>.5){
+      Plotly.relayout(plot,{autosize:true}).catch(error=>issue(error.message));
+    }
+  }
+});
+for(const id of ["map","prob"])plotResize.observe(el(id));

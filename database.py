@@ -192,8 +192,8 @@ def work_one():
                 else:
                     if suffix in existing:
                         raise ValueError("This run already exists. Enter a unique suffix for the new run.")
-                    if not existing and suffix:
-                        raise ValueError("Leave the run suffix blank for the first run.")
+                    if existing and not suffix:
+                        raise ValueError("Enter a unique suffix for the additional run.")
                     run, v = token, 1
                     db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)", (run,*identity,suffix,time.time()))
                 db.execute("INSERT INTO revisions VALUES(?,?,?)", (token,run,v))

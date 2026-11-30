@@ -107,13 +107,13 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(len({p["source_cell"] for p in exported}),144)
         self.assertEqual(self.client.post("/api/analyze",json={"groups":[dict(gs[0],unit="Hz")]}).status_code,400)
 
-    def test_metric_library_and_confirmed_whole_wafer_delete(self):
+    def test_metric_library_and_scoped_deletion(self):
         raw=b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nfirst,Hz,10\nsecond,Hz,20\n"
         def publish(data=raw,**options):
             draft=self.upload(data).json
             self.assertEqual(self.commit(draft,**options)["state"],"completed")
             return draft["token"]
-        run=publish()
+        run=publish(postfix="Baseline")
         other=publish(project="Other")
         url="/api/custom-metrics/"+run
         definition={"name":"combined","rows":[4,5],"unit":"Hz"}
@@ -130,14 +130,22 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/analyze",json={"groups":[g]*21}).status_code,400)
         wafer="/api/wafer/"+run
         old=self.client.get(wafer+"/deletion").json
-        publish(postfix="R2");publish(revise=True);publish(test_type="DFT DC Test")
+        second=publish(postfix="R2")
+        publish(revise=True,postfix="Baseline")
+        different_test=publish(test_type="DFT DC Test")
         self.assertEqual(self.client.post(wafer+"/delete",json={}).status_code,400)
         self.assertEqual(self.client.post(wafer+"/delete",json=old).status_code,400)
         self.client.post("/api/views",json={"name":"mixed","groups":[g,{"run":other,"row":5}]})
         scope=self.client.get(wafer+"/deletion").json
-        self.assertEqual((len(scope["tests"]),len(scope["runs"]),len(scope["revisions"])),(2,3,4))
+        self.assertEqual((scope["mode"],len(scope["runs"]),len(scope["revisions"])),("run",1,2))
         self.assertEqual(self.client.post(wafer+"/delete",json=scope).status_code,200)
-        self.assertEqual([r["id"] for r in self.client.get("/api/catalog").json],[other])
+        self.assertEqual({r["id"] for r in self.client.get("/api/catalog").json},{other,second,different_test})
+        third=publish(postfix="R3")
+        wafer="/api/wafer/"+second
+        scope=self.client.get(wafer+"/deletion?scope=test").json
+        self.assertEqual(set(scope["revisions"]),{second,third})
+        self.assertEqual(self.client.post(wafer+"/delete",json=scope).status_code,200)
+        self.assertEqual({r["id"] for r in self.client.get("/api/catalog").json},{other,different_test})
         self.assertEqual(self.client.get(url).json,[])
         self.assertEqual(self.client.get("/api/views").json[0]["groups"],[{"run":other,"row":5}])
         self.assertEqual(self.client.post("/api/analyze",json={"groups":[g]}).status_code,400)

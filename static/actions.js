@@ -112,7 +112,6 @@ function peerOptions(preferred){
   sel.replaceChildren();
   for(const p of model.peerParams){
     if(![p.name,...Object.values(p.attrs)].some(v=>String(v).toLowerCase().includes(query)))continue;
-    if(sel.length>=250&&p.key!==preferred)continue;
     option(sel,p.key,(p.customId?"Custom · ":"")+p.name+" · "+(p.unit||"No unit")+(p.customId?" ("+p.rows.length+" metrics)":" ["+p.row+"]"));
   }
   if(preferred&&Array.from(sel.options).some(o=>o.value===preferred))sel.value=preferred;
@@ -170,6 +169,7 @@ async function restore(view){
     if(!source(g.run))throw Error("A run referenced by this view is no longer in the catalog.");
     await parameters(g.run);
   }
+  probabilityView.hidden.clear();
   model.groups=view.groups;model.active=0;model.selected=new Set(view.ids);model.subset=view.subset??null;
   el("rerank").checked=view.rerank;el("failOnly").checked=view.failOnly;el("mapMode").value=view.mapMode;
   el("findMetric").value="";el("savedDialog").close();controls();await refresh();

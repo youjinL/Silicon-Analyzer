@@ -9,7 +9,7 @@ function matchingItems(){
   try{pattern=new RegExp(query,"iu");}
   catch(e){text("filterNote","Invalid regular expression. "+e.message);el("pickMatch").disabled=true;return [];}
   const items=builder.items.filter(p=>(!kind||resultKind(p)===kind)&&
-    (!query||[p.name,...Object.entries(p.attrs).flatMap(([k,v])=>[v,k+"="+v])].some(v=>pattern.test(String(v)))));
+    metricMatches(p,pattern));
   text("filterNote",items.length+" matching metrics");el("pickMatch").disabled=!items.length;return items;
 }
 function drawMembers(){
@@ -66,7 +66,7 @@ async function openCurves(){
   const kind=el("curveKind");kind.replaceChildren();option(kind,"","All Result Types");
   for(const k of new Set(builder.items.map(p=>resultKind(p)).filter(Boolean)))option(kind,k,k);
   kind.value=resultKind(metric(g));el("curveFilter").value="";
-  text("curveScope",label(source(g.run))+" · "+(g.unit||"No unit")+" · Each curve pools and ranks the valid readings from its selected metrics.");
+  text("curveScope",label(source(g.run))+" · "+(g.unit||"No unit"));
   text("curveMsg","");el("manualCurves").open=true;resetPicks();el("curveDialog").showModal();
 }
 function addManual(){

@@ -186,42 +186,48 @@ def delete_custom_metric(revision,key):
     return jsonify(deleted=True)
 
 
-def wafer_scope(db, revision):
-    base=db.execute("""SELECT r.project,r.lot,r.wafer FROM runs r JOIN revisions v ON v.run=r.id
+def wafer_scope(db, revision, mode):
+    if mode not in ("run", "test"):
+        raise ValueError("Choose a run or test type.")
+    base=db.execute("""SELECT r.project,r.lot,r.wafer,r.test_type,r.postfix,r.id FROM runs r JOIN revisions v ON v.run=r.id
                        WHERE v.id=?""",(revision,)).fetchone()
     if not base:
         raise ValueError("This wafer has been deleted. Refresh the data catalog.")
-    identity=dict(base)
-    rows=list(db.execute("""SELECT v.id,v.run,r.test_type FROM revisions v JOIN runs r ON v.run=r.id
-                            WHERE r.project=? AND r.lot=? AND r.wafer=? ORDER BY v.id""",
-                         (base["project"],base["lot"],base["wafer"])))
-    return dict(**identity,revisions=[r["id"] for r in rows],runs=sorted({r["run"] for r in rows}),
-                tests=sorted({r["test_type"] for r in rows}))
+    identity={key:base[key] for key in ("project","lot","wafer","test_type")}
+    where="r.project=? AND r.lot=? AND r.wafer=? AND r.test_type=?"
+    args=list(identity.values())
+    if mode=="run":
+        where+=" AND r.id=?"
+        args.append(base["id"])
+    rows=list(db.execute("SELECT v.id,v.run FROM revisions v JOIN runs r ON v.run=r.id WHERE "+where+" ORDER BY v.id",args))
+    return dict(**identity,mode=mode,postfix=base["postfix"] if mode=="run" else None,
+                revisions=[r["id"] for r in rows],runs=sorted({r["run"] for r in rows}))
 
 
 @app.get("/api/wafer/<revision>/deletion")
 def preview_wafer_delete(revision):
     with catalog.session() as db:
-        scope=wafer_scope(db,revision)
-    return jsonify(**scope,confirmation=signer.dumps(scope,salt="wafer-delete"))
+        scope=wafer_scope(db,revision,request.args.get("scope","run"))
+    return jsonify(**scope,confirmation=signer.dumps(scope,salt="scoped-delete"))
 
 
 @app.post("/api/wafer/<revision>/delete")
 def delete_wafer(revision):
-    expected=signer.loads(request.get_json()["confirmation"],salt="wafer-delete")
+    expected=signer.loads(request.get_json()["confirmation"],salt="scoped-delete")
     with catalog.writer_slot() as held:
         if not held:
             raise ValueError("An import is being published. Confirm the deletion again after the import finishes.")
         with catalog.session(write=True) as db:
-            scope=wafer_scope(db,revision)
+            scope=wafer_scope(db,revision,expected["mode"])
             if scope!=expected:
                 raise ValueError("The wafer's runs or revisions have changed. Preview the deletion again before confirming.")
             for j in db.execute("""SELECT args,preview FROM jobs JOIN drafts ON jobs.id=drafts.id
                                    WHERE state IN ('queued','processing')"""):
                 args,preview=json.loads(j["args"]),json.loads(j["preview"])
-                if (args["project"],preview["lot"] or args.get("lot"),preview["wafer"] or args.get("wafer"))==(
-                        scope["project"],scope["lot"],scope["wafer"]):
-                    raise ValueError("This wafer has a pending import. Let it finish or cancel it before deleting the wafer.")
+                target=(args["project"],preview["lot"] or args.get("lot"),preview["wafer"] or args.get("wafer"),args["test_type"])
+                if target==(scope["project"],scope["lot"],scope["wafer"],scope["test_type"]):
+                    if scope["mode"]=="test" or args["postfix"]==scope["postfix"]:
+                        raise ValueError("This selection has a pending import. Let it finish or cancel it before deleting.")
             deleted=set(scope["revisions"])
             for v in list(db.execute("SELECT id,settings FROM saved_views")):
                 settings=json.loads(v["settings"])

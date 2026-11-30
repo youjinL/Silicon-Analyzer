@@ -17,13 +17,13 @@ Open the workbench in a browser. Press Ctrl+C to stop a foreground server. Use `
 
 1. Open SYNTH_W01 and select `ND2_SVT_D1_H243_0P65V_Measure`. Use MHz. Set the lower limit to 520 and then to 530. The wafer map should show one failed die at 520 MHz, PID-18 at (−5, −2), and ten failed dies at 530 MHz.
 2. Box-select points on either plot. The other plot highlights the corresponding points and the details table shows the selected readings. Hold Ctrl to add points. Use **Clear Selection** to return to all readings. **Show Fails Only** preserves the full probability ranks. **Rank Fails Only** recalculates ranks using just the failed readings.
-3. To import another sampling run for the same wafer, project, and test type, choose **Add New Run** and enter a unique suffix. To correct a field mapping, choose **Revise Existing Run**. Saved views can still open the revision they reference.
+3. The first import accepts an optional run suffix. To import another sampling run for the same wafer, project, and test type, choose **Add New Run** and enter a unique suffix. To correct a field mapping, choose **Revise Existing Run**. Saved views can still open the revision they reference.
 4. Choose **Add Comparison**, select a target wafer and run, and select a source metric or a custom metric saved for that revision. Once the design, metric definition, and required test conditions are verified, the groups can share limits and a probability axis. Use **Multi-Metric Summary** to identify dies with any out-of-limit result within the selected wafer and run.
 5. **Save View** stores the analysis in the database and uses a persistent browser cookie to retrieve personal views. In **Saved Views**, identify a view by name and save time. Choose **Delete** on its row and confirm to remove it. **Export Results** downloads the current detail rows as a long-format CSV or XLSX, with the applied limits, original text, and source cell. XLSX also includes an **Analysis** worksheet.
 
-## P-chart Builder
+## P-chart Groups
 
-Select a wafer and a metric, then open **P-chart Builder**. A curve can include several metrics. Each valid reading contributes separately, even when multiple readings come from the same die. Each curve ranks its readings independently. Compatible curves in the builder share a measurement axis and a normal probability axis. The legend shows the number of plotted points.
+Select a wafer and a metric, then open **P-chart Groups**. A curve can include several metrics. Each valid reading contributes separately, even when multiple readings come from the same die. Each curve ranks its readings independently. Compatible curves in a group share a measurement axis and a normal probability axis. The legend shows the number of plotted points.
 
 - Filter by name or attribute with a regular expression. For example, `_UL_[01]_DC_` matches UL_0 and UL_1. Check the desired metrics or choose **Select All Matches**, then name and add the curve.
 - **Save as Custom Metric** adds the curve definition to the catalog for the current wafer, run, and revision. Open **Select Metrics** to choose source or custom metrics. The workspace supports up to 20 independently ranked curves. Use **Delete** next to a custom metric to remove its definition.
@@ -31,7 +31,10 @@ Select a wafer and a metric, then open **P-chart Builder**. A curve can include 
 - The default wafer map choice for a composite is **Merge All Member Metrics**. A die is **Fail** if any reading exceeds the limits and **Pass** if every member passes. Other cases show **Unknown**. Editing the limits updates the map. Select an individual member in the dropdown to inspect its values.
 - After box-selecting points, click a blank area to clear the selection. Click a selected point to deselect it, or Ctrl-click to add or remove points. The wafer map, P-chart, and details table share the selection.
 - On the P-chart, drag the tick-label area of either axis to pan. Double-click an X axis on the P-chart or wafer map to set its minimum, maximum, and tick count. Use **Reset Axis** to restore the default. Adjust **Point Size** to resize the circular markers for all P-chart series. Each series has a distinct color, and failed readings have a red outline.
-- **Delete Wafer…** displays the project, lot, wafer, and affected test types, runs, and revisions. **Delete Entire Wafer** confirms deletion of that wafer's imported data and custom metrics. Saved views that span multiple wafers retain their other groups. Archived source files are retained.
+- **Delete Data** previews either the current run (all revisions) or every run of the current test type on this wafer. Confirm the scope to remove its measurements, custom metrics, and corresponding saved-view groups. Archived files are retained.
+- A die measured under multiple PIDs occupies one map cell. Its value color shows the mean of its valid readings. Click the cell to highlight all observations, then use **Observation** to inspect a particular PID.
+- Use **Hide selected** after a box selection to exclude readings from the P-chart and the separate box plot below it. The remaining points keep their original ranks. **Reset axes** restores hidden readings. Drag the lower-left P-chart handle to resize both panels. They share a height, and the wafer map fits its square die grid to the available width.
+
 
 ## File Format and Import Preview
 

@@ -1,16 +1,32 @@
 "use strict";
 const picker={run:null,items:[],selected:new Map(),other:[],limit:100};
-function metricCount(){
+function metricCount(matches){
   const n=picker.selected.size+picker.other.length;
   text("metricCount",n+" / 20 selected"+(picker.other.length?" (including "+picker.other.length+" from other runs)":""));
   el("useMetrics").disabled=n===0||n>20;
+  const available=matches.filter(item=>!picker.selected.has(item.key));
+  const room=20-n;
+  text("pickMetrics",available.length>room&&room>0?"Select First "+room+" Matches":"Select All Matches");
+  el("pickMetrics").disabled=!available.length||room<=0;
+  el("pickMetrics").onclick=()=>{
+    for(const item of available.slice(0,room))picker.selected.set(item.key,item);
+    drawMetricList();
+  };
 }
 function drawMetricList(){
-  const list=el("metricCatalog"),query=el("metricQuery").value.toLowerCase().trim();
-  list.replaceChildren();let count=0;
-  for(const item of picker.items){
-    if(!item.name.toLowerCase().includes(query))continue;
-    if(++count>picker.limit)continue;
+  const list=el("metricCatalog");
+  list.replaceChildren();
+  let pattern;
+  try{pattern=new RegExp(el("metricQuery").value,"iu");}
+  catch(error){
+    text("metricMatchCount","Invalid regular expression. "+error.message);
+    metricCount([]);
+    return;
+  }
+  const matches=picker.items.filter(item=>metricMatches(item,pattern));
+  const count=matches.length;
+  text("metricMatchCount",count+" matches");
+  for(const item of matches.slice(0,picker.limit)){
     const line=node("div",undefined,"catalog-line"),labelNode=node("label",undefined,"check"),check=node("input");
     check.type="checkbox";check.checked=picker.selected.has(item.key);
     check.onchange=()=>{
@@ -18,7 +34,7 @@ function drawMetricList(){
         if(picker.selected.size+picker.other.length>=20){check.checked=false;text("metricCount","You can select up to 20 metrics. Clear a selection first.");return;}
         picker.selected.set(item.key,item);
       }else picker.selected.delete(item.key);
-      metricCount();
+      metricCount(matches);
     };
     labelNode.append(check,document.createTextNode((item.customId?"Custom · ":"")+item.name+" "+item.unit));
     line.append(labelNode);
@@ -41,7 +57,7 @@ function drawMetricList(){
     list.append(line);
   }
   if(count>picker.limit){const more=node("button","Show More ("+count+" total)");more.onclick=()=>{picker.limit+=100;drawMetricList();};list.append(more);}
-  metricCount();
+  metricCount(matches);
 }
 async function catalogMetrics(run){
   const [raw,customs]=await Promise.all([parameters(run),api("/api/custom-metrics/"+run).then(r=>r.json())]);
@@ -81,21 +97,35 @@ el("metricQuery").oninput=()=>{picker.limit=100;drawMetricList();};
 el("unpickMetrics").onclick=()=>{picker.selected.clear();drawMetricList();};
 el("useMetrics").onclick=report(applyMetrics);
 
-let deletion=null;
-el("deleteWafer").onclick=report(async()=>{
-  if(!current())return;
-  const revision=current().run,scope=await(await api("/api/wafer/"+revision+"/deletion")).json();
-  deletion={revision,scope};
-  text("waferDeleteTarget",scope.project+" / "+scope.lot+" / "+scope.wafer);
-  text("waferDeleteScope",scope.tests.join(", ")+" · Runs: "+scope.runs.length+" · Revisions: "+scope.revisions.length);
-  el("waferDeleteDialog").showModal();
-});
+let deletion=null,deletionRequest=0;
+async function previewDeletion(){
+  const serial=++deletionRequest,revision=current().run,mode=el("deleteScope").value;
+  deletion=null;el("confirmWaferDelete").disabled=true;
+  text("waferDeleteScope","");
+  try{
+    const scope=await(await api("/api/wafer/"+revision+"/deletion?scope="+mode)).json();
+    if(serial!==deletionRequest)return;
+    deletion={revision,scope};
+    const target=[scope.project,scope.test_type,scope.lot,scope.wafer];
+    if(mode==="run")target.push(scope.postfix||"First run");
+    text("waferDeleteTarget",target.join(" / "));
+    text("waferDeleteScope",scope.runs.length+" run(s) · "+scope.revisions.length+" revision(s)");
+    text("confirmWaferDelete",mode==="run"?"Delete Run":"Delete Test Type");
+    el("confirmWaferDelete").disabled=false;
+  }catch(error){if(serial===deletionRequest)text("waferDeleteScope",error.message);}
+}
+el("deleteWafer").onclick=()=>{
+  el("deleteScope").value="run";text("waferDeleteTarget","");
+  el("waferDeleteDialog").showModal();previewDeletion();
+};
+el("deleteScope").onchange=previewDeletion;
 el("confirmWaferDelete").onclick=report(async()=>{
-  const {revision,scope}=deletion;el("confirmWaferDelete").disabled=true;
+  if(!deletion)return;
+  const {revision,scope}=deletion;el("confirmWaferDelete").disabled=true;el("deleteScope").disabled=true;
   try{
     await post("/api/wafer/"+revision+"/delete",{confirmation:scope.confirmation});
     for(const rev of scope.revisions)model.params.delete(rev);
     issue("");el("waferDeleteDialog").close();await library();
   }catch(e){el("waferDeleteDialog").close();throw e;}
-  finally{el("confirmWaferDelete").disabled=false;deletion=null;}
+  finally{el("deleteScope").disabled=false;deletion=null;}
 });
