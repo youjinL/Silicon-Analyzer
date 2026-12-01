@@ -81,7 +81,21 @@ function drawTree(){
     const active=current()?.run===r.id,b=node("button",run,"run"+(active?" active":""));
     b.setAttribute("aria-label",[...path,run].join(" / "));
     if(active)b.setAttribute("aria-current","true");
-    b.onclick=report(()=>openRun(r.id));parent.append(b);
+    b.onclick=report(()=>openRun(r.id));
+    const row=node("div",undefined,"run-row"),rename=node("button","✎","rename-run");
+    rename.title="Rename "+run;
+    rename.setAttribute("aria-label",rename.title);
+    rename.onclick=report(async()=>{
+      const name=prompt("Rename run",r.postfix||"First run")?.trim();
+      if(!name||name===(r.postfix||"First run"))return;
+      const result=await (await post("/api/runs/"+r.run+"/rename",{name})).json();
+      for(const revision of model.runs)if(revision.run===r.run)revision.postfix=result.postfix;
+      if(current()){
+        controls();
+        if(model.groups.some(g=>source(g.run)?.run===r.run))await refresh();
+      }else drawTree();
+    });
+    row.append(b,rename);parent.append(row);
   }
   if(!tree.childElementCount)tree.append(node("small","No matching wafers"));
 }

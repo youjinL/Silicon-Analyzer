@@ -139,6 +139,25 @@ def runs():
     return jsonify(out)
 
 
+@app.post("/api/runs/<run>/rename")
+def rename_run(run):
+    name = request.get_json().get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Enter a run name.")
+    name = name.strip()
+    with catalog.session(write=True) as db:
+        row = db.execute("SELECT project,test_type,lot,wafer FROM runs WHERE id=?", (run,)).fetchone()
+        if row is None:
+            return jsonify(error="This run is no longer available."), 404
+        identity = tuple(row[key] for key in ("project", "test_type", "lot", "wafer"))
+        if db.execute("""SELECT 1 FROM runs WHERE project=? AND test_type=? AND lot=? AND wafer=?
+                         AND id<>? AND COALESCE(NULLIF(postfix,''),'First run')=?""",
+                      (*identity, run, name)).fetchone():
+            raise ValueError("This wafer already has a run with that name.")
+        db.execute("UPDATE runs SET postfix=? WHERE id=?", (name, run))
+    return jsonify(postfix=name)
+
+
 @app.get("/api/parameters/<run>")
 def parameters(run):
     with catalog.session() as db:

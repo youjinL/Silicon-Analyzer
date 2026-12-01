@@ -107,6 +107,21 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(len({p["source_cell"] for p in exported}),144)
         self.assertEqual(self.client.post("/api/analyze",json={"groups":[dict(gs[0],unit="Hz")]}).status_code,400)
 
+    def test_rename_first_run_and_revise(self):
+        raw = b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nfirst,Hz,10\n"
+        first = self.upload(raw).json
+        self.assertEqual(self.commit(first)["state"], "completed")
+        self.assertEqual(self.commit(self.upload(raw).json, postfix="R2")["state"], "completed")
+        url = "/api/runs/" + first["token"] + "/rename"
+        for invalid in (" ", "R2"):
+            self.assertEqual(self.client.post(url, json={"name":invalid}).status_code, 400)
+        self.assertEqual(self.client.post(url, json={"name":"Baseline"}).status_code, 200)
+        revision = self.upload(raw).json
+        self.assertEqual(self.commit(revision, revise=True, postfix="Baseline")["state"], "completed")
+        versions = [r for r in self.client.get("/api/catalog").json if r["run"] == first["token"]]
+        self.assertEqual([(r["id"], r["postfix"]) for r in versions],
+                         [(first["token"], "Baseline"), (revision["token"], "Baseline")])
+
     def test_metric_library_and_scoped_deletion(self):
         raw=b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nfirst,Hz,10\nsecond,Hz,20\n"
         def publish(data=raw,**options):

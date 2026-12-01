@@ -171,6 +171,24 @@ grip.onkeydown=e=>{
   const delta={ArrowLeft:[16,0],ArrowRight:[-16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
   if(delta){e.preventDefault();sizeChart(figure.offsetWidth+delta[0],el("prob").clientHeight+delta[1]);}
 };
+const libraryGrip=el("resizeLibrary"),sidebar=libraryGrip.parentElement;
+function sizeLibrary(width){
+  const layout=sidebar.parentElement;
+  layout.style.setProperty("--library-width",Math.max(175,Math.min(layout.clientWidth*.45,width))+"px");
+}
+libraryGrip.onpointerdown=e=>{
+  if(e.button!==0)return;
+  libraryGrip.setPointerCapture(e.pointerId);
+  e.preventDefault();
+};
+libraryGrip.onpointermove=e=>{
+  if(libraryGrip.hasPointerCapture(e.pointerId))sizeLibrary(e.clientX-sidebar.getBoundingClientRect().left);
+};
+libraryGrip.onkeydown=e=>{
+  if(e.key!=="ArrowLeft"&&e.key!=="ArrowRight")return;
+  e.preventDefault();
+  sizeLibrary(sidebar.offsetWidth+(e.key==="ArrowLeft"?-16:16));
+};
 const plotResize=new ResizeObserver(entries=>{
   for(const {target:plot,contentRect} of entries){
     const layout=plot._fullLayout;
@@ -189,4 +207,4 @@ const plotResize=new ResizeObserver(entries=>{
     }
   }
 });
-for(const id of ["map","prob"])plotResize.observe(el(id));
+for(const id of ["map","prob","boxPlot"])plotResize.observe(el(id));

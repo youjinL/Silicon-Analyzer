@@ -101,26 +101,50 @@ function autoMatch(p,run){
   if([...keys].some(k=>!ignore.has(k)&&a.attrs[k]!==p.attrs[k]))return false;
   return Boolean(sameName||((a.attrs.design||a.attrs.cell)&&(a.attrs.kind)));
 }
+const peerPageSize=100;
+let peerMatches=[],peerOffset=0;
+function selectedPeer(){
+  const index=el("peerMetric").selectedIndex;
+  return index<0?null:peerMatches[peerOffset+index];
+}
 function peerCheck(){
-  const p=model.peerParams.find(p=>p.key===el("peerMetric").value);
+  const p=selectedPeer();
   el("equivalent").checked=Boolean(p&&autoMatch(p,el("peerRun").value));
   el("equivalent").disabled=!p||!sameDimension(metric(model.groups[0]).unit,p.unit);
   el("groupForm").querySelector("button.solid").disabled=!p;
 }
-function peerOptions(preferred){
-  const sel=el("peerMetric"),query=el("peerSearch").value.trim().toLowerCase();
-  sel.replaceChildren();
-  for(const p of model.peerParams){
-    if(![p.name,...Object.values(p.attrs)].some(v=>String(v).toLowerCase().includes(query)))continue;
-    option(sel,p.key,(p.customId?"Custom · ":"")+p.name+" · "+(p.unit||"No unit")+(p.customId?" ("+p.rows.length+" metrics)":" ["+p.row+"]"));
-  }
-  if(preferred&&Array.from(sel.options).some(o=>o.value===preferred))sel.value=preferred;
+function showPeerPage(preferred){
+  const sel=el("peerMetric"),page=peerMatches.slice(peerOffset,peerOffset+peerPageSize);
+  sel.replaceChildren(...page.map(p=>new Option((p.customId?"Custom · ":"")+p.name+" · "+(p.unit||"No unit")+
+    (p.customId?" ("+p.rows.length+" metrics)":" ["+p.row+"]"),p.key)));
+  if(preferred)sel.value=preferred;
+  sel.disabled=!page.length;
+  text("peerStatus",page.length?(peerOffset+1)+"–"+(peerOffset+page.length)+" of "+peerMatches.length:"No matching metrics");
+  el("peerPrev").hidden=el("peerNext").hidden=peerMatches.length<=peerPageSize;
+  el("peerPrev").disabled=peerOffset===0;
+  el("peerNext").disabled=peerOffset+page.length>=peerMatches.length;
   peerCheck();
+}
+function peerOptions(preferred){
+  const query=el("peerSearch").value.trim().toLowerCase();
+  peerMatches=query?model.peerParams.filter(p=>[p.name,...Object.values(p.attrs)].some(v=>String(v).toLowerCase().includes(query))):model.peerParams;
+  const index=preferred?peerMatches.findIndex(p=>p.key===preferred):-1;
+  peerOffset=index<0?0:Math.floor(index/peerPageSize)*peerPageSize;
+  showPeerPage(index<0?null:preferred);
 }
 async function loadPeer(){
   const serial=++peerRequest,run=el("peerRun").value;
   model.peerParams=[];peerOptions();
-  const list=await catalogMetrics(run);if(serial!==peerRequest)return;
+  el("peerSearch").disabled=true;
+  text("peerStatus","Loading metrics…");
+  let list;
+  try{list=await catalogMetrics(run);}
+  catch(error){
+    if(serial===peerRequest)text("peerStatus",error.message);
+    return;
+  }
+  if(serial!==peerRequest)return;
+  el("peerSearch").disabled=false;
   model.peerParams=list;
   const base=model.groups[0],match=list.find(p=>p.name===(base.curve||metric(base).name));
   peerOptions(match?.key);
@@ -132,11 +156,11 @@ async function openPeer(){
   const latest=model.runs.filter(r=>r.latest===r.version||model.groups.some(g=>g.run===r.id));
   latest.forEach(r=>option(el("peerRun"),r.id,[r.project,r.test_type,r.lot,label(r)].join(" / ")));
   el("peerRun").value=latest.find(r=>r.id!==current().run)?.id||latest[0].id;
-  el("peerSearch").value="";await loadPeer();el("groupDialog").showModal();
+  el("peerSearch").value="";el("groupDialog").showModal();await loadPeer();
 }
 async function addPeer(e){
   e.preventDefault();
-  const run=el("peerRun").value,p=model.peerParams.find(p=>p.key===el("peerMetric").value);
+  const run=el("peerRun").value,p=selectedPeer();
   if(!p)return;
   if(model.groups.some(g=>g.run===run&&(p.customId?g.customId===p.customId:
     !g.customId&&(g.rows?.length||1)===1&&g.row===p.row))){
@@ -244,6 +268,9 @@ el("subset").onclick=report(async()=>{
 });
 el("addGroup").onclick=report(openPeer);el("peerRun").onchange=report(loadPeer);
 el("peerSearch").oninput=()=>peerOptions();
+el("peerPrev").onclick=()=>{peerOffset-=peerPageSize;showPeerPage();};
+el("peerNext").onclick=()=>{peerOffset+=peerPageSize;showPeerPage();};
+el("groupDialog").addEventListener("close",()=>{peerRequest++;});
 el("peerMetric").onchange=peerCheck;el("groupForm").onsubmit=report(addPeer);
 el("download").onclick=report(download);el("openSaved").onclick=report(showSaved);
 el("saveView").onclick=()=>{el("viewName").value=label(source(current().run));el("saveDialog").showModal();};
