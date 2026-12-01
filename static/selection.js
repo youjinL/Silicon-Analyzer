@@ -7,8 +7,8 @@ function tracePixels(div,trace){
   if(!x||!y||trace.visible==="legendonly"||trace.visible===false)return null;
   return {x,y,left:x._offset,right:x._offset+x._length,top:y._offset,bottom:y._offset+y._length};
 }
-function markPeerReading(div,point){
-  let ring=div.querySelector(".peer-reading");
+function markReading(div,point){
+  let ring=div.querySelector(".reading-ring");
   if(ring)ring.hidden=true;
   if(!point)return;
   const trace=div.data?.[point.curveNumber],i=point.pointNumber;
@@ -16,8 +16,13 @@ function markPeerReading(div,point){
   const axes=tracePixels(div,trace);if(!axes)return;
   const x=axes.left+axes.x.d2p(trace.x[i]),y=axes.top+axes.y.d2p(trace.y[i]);
   if(x<axes.left||x>axes.right||y<axes.top||y>axes.bottom)return;
-  if(!ring){ring=node("span",undefined,"peer-reading");ring.setAttribute("aria-hidden","true");div.append(ring);}
+  if(!ring){ring=node("span",undefined,"reading-ring");ring.setAttribute("aria-hidden","true");div.append(ring);}
+  ring.style.setProperty("--ring-size",Math.max(12,trace.marker.size+8)+"px");
   ring.style.left=x+"px";ring.style.top=y+"px";ring.hidden=false;
+}
+function markHoveredReading(point){
+  markReading(el("prob"),point);
+  markReading(el("boxPlot"),point);
 }
 function paintSelection(div){
   let canvas=div.querySelector(".selection-paint");

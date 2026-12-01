@@ -112,7 +112,7 @@ dialog summary{font-size:13px;color:var(--blue)}
 .selection-paint,.selection-box{position:absolute;pointer-events:none;z-index:2}
 .selection-paint{left:0;top:0;width:100%;height:100%}
 .selection-box{background:#26758122;border:1px dashed #236778}
-.peer-reading{position:absolute;z-index:3;pointer-events:none;width:12px;height:12px;transform:translate(-50%,-50%);border:2px solid var(--ink);border-radius:50%;box-shadow:0 0 0 1px white}
+.reading-ring{position:absolute;z-index:3;pointer-events:none;width:var(--ring-size);height:var(--ring-size);transform:translate(-50%,-50%);border:2px solid var(--ink);border-radius:50%;box-shadow:0 0 0 1px white}
 #metricCatalog{max-height:50vh;overflow:auto;margin:10px 0}
 .catalog-line{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .catalog-line label{overflow-wrap:anywhere}

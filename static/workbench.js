@@ -120,8 +120,10 @@ async function library(prefer){
     model.groups=[];model.result=null;model.selected.clear();model.subset=null;model.version++;
     for(const id of ["groupnav","groupRules","metric","unit","rows","probNote","rowCount","pointCount","update"])el(id).replaceChildren();
     for(const id of ["map","prob","boxPlot"])if(el(id).data)Plotly.purge(el(id));
+    markHoveredReading(null);
     for(const id of ["chooseMetrics","deleteWafer","addGroup","curves"])el(id).disabled=true;
     for(const id of ["pager","subset","resetSelection","observation","rulesPanel"])el(id).hidden=true;
+    el("mapHover").hidden=true;text("mapHover","");
     text("probHover","");text("boxHover","");probabilityView.hidden.clear();
     text("path","Data Catalog");text("source","Import a CSV or XLSX file to see wafers.");setReady(false);
   }
@@ -283,22 +285,29 @@ function events(div){
   div.removeAllListeners("plotly_relayout");
   div.on("plotly_relayout",changes=>{
     if(div.id==="map")fitDieMarkers(div).catch(error=>issue(error.message));
-    else markPeerReading(div,null);
+    else markHoveredReading(null);
     requestAnimationFrame(()=>paintSelection(div));
     if(div.id!=="boxPlot")syncXAxisTicks(div,changes).catch(error=>issue(error.message));
   });
   if(div.id==="prob"||div.id==="boxPlot"){
     const isProb=div.id==="prob",readout=isProb?"probHover":"boxHover";
-    const peer=el(isProb?"boxPlot":"prob");
     div.removeAllListeners("plotly_hover");div.removeAllListeners("plotly_unhover");
     div.on("plotly_hover",e=>{
       const p=e.points?.[0];
       text(readout,p?.data.text?.[p.pointNumber]||"");
-      markPeerReading(peer,p);
+      markHoveredReading(p);
     });
-    div.on("plotly_unhover",()=>{text(readout,"");markPeerReading(peer,null);});
+    div.on("plotly_unhover",()=>{text(readout,"");markHoveredReading(null);});
     div.removeAllListeners("plotly_restyle");
-    div.on("plotly_restyle",()=>{markPeerReading(div,null);paintSelection(div);updateHideButton();});
+    div.on("plotly_restyle",()=>{markHoveredReading(null);paintSelection(div);updateHideButton();});
+  }
+  if(div.id==="map"){
+    div.removeAllListeners("plotly_hover");div.removeAllListeners("plotly_unhover");
+    div.on("plotly_hover",e=>{
+      const point=e.points?.[0];
+      text("mapHover",point?.data.hoverinfo==="none"?point.data.text[point.pointNumber]:"");
+    });
+    div.on("plotly_unhover",()=>text("mapHover",""));
   }
 }
 function idsFor(p){return {ids:[p.record_id]};}
@@ -444,6 +453,11 @@ async function render(){
     const tr=pointTrace(pts,pts.map(p=>p.die_x),pts.map(p=>p.die_y),a,
       {symbol:"square",color,line:{width:.4,color:"#568494"}},
       pts.map(p=>escaped(p.pid||"Die")+" ("+p.die_x+", "+p.die_y+")<br>"+(p.value!=null?pretty(p.value)+" "+escaped(g.common.unit)+" · ":"")+p.status+(p.detail?"<br>"+p.detail:"")));
+    if(merged){
+      delete tr.hovertemplate;
+      tr.hoverinfo="none";
+      tr.text=pts.map(p=>`Die (${p.die_x}, ${p.die_y}) · ${p.status} · ${p.detail}`);
+    }
     if(pooled&&groups.length>1&&mode!=="summary"){
       // One map represents several curves. Link their readings by observation within this revision.
       const cellsByPid=new Map();
@@ -555,6 +569,7 @@ async function render(){
       low+", "+high+"] "+c.unit+" · "+mode+" · Fail "+(g.counts.Fail||0)+" / "+g.points.length));
   });
   text("pointCount",prob.reduce((count,t)=>count+t.x.length,0)+" points");
+  el("mapHover").hidden=!hasMergedMap;text("mapHover","");
   text("probHover","");text("boxHover","");
   prepareXAxes(el("map"),ml);
   prepareXAxes(el("prob"),pl);
@@ -565,7 +580,7 @@ async function render(){
   ]);
   await fitDieMarkers(el("map"));
   events(el("map"));events(el("prob"));events(el("boxPlot"));
-  markPeerReading(el("prob"),null);markPeerReading(el("boxPlot"),null);
+  markHoveredReading(null);
   updateObservationPicker();updateHideButton();
 }
 function plotColor(ratio){

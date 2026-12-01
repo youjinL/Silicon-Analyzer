@@ -418,9 +418,10 @@ def export():
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Silicon Analyzer")
+    parser.add_argument("--host", default="0.0.0.0", help="Address to listen on (default: all IPv4 interfaces)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--empty", action="store_true", help="Start without importing the example into a new catalog")
     cli = parser.parse_args()
     setup(seed=not cli.empty)
     threading.Thread(target=worker, daemon=True).start()
-    app.run(host="127.0.0.1", port=cli.port, threaded=True, use_reloader=False)
+    app.run(host=cli.host, port=cli.port, threaded=True, use_reloader=False)
