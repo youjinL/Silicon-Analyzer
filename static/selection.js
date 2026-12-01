@@ -7,6 +7,18 @@ function tracePixels(div,trace){
   if(!x||!y||trace.visible==="legendonly"||trace.visible===false)return null;
   return {x,y,left:x._offset,right:x._offset+x._length,top:y._offset,bottom:y._offset+y._length};
 }
+function markPeerReading(div,point){
+  let ring=div.querySelector(".peer-reading");
+  if(ring)ring.hidden=true;
+  if(!point)return;
+  const trace=div.data?.[point.curveNumber],i=point.pointNumber;
+  if(!trace?.customdata?.[i]||trace.customdata[i].ids[0]!==point.customdata?.ids?.[0])return;
+  const axes=tracePixels(div,trace);if(!axes)return;
+  const x=axes.left+axes.x.d2p(trace.x[i]),y=axes.top+axes.y.d2p(trace.y[i]);
+  if(x<axes.left||x>axes.right||y<axes.top||y>axes.bottom)return;
+  if(!ring){ring=node("span",undefined,"peer-reading");ring.setAttribute("aria-hidden","true");div.append(ring);}
+  ring.style.left=x+"px";ring.style.top=y+"px";ring.hidden=false;
+}
 function paintSelection(div){
   let canvas=div.querySelector(".selection-paint");
   if(!canvas){canvas=node("canvas",undefined,"selection-paint");div.append(canvas);}
@@ -40,7 +52,7 @@ function paintSelection(div){
   }
 }
 function refreshSelection(){
-  model.tablePage=0;table();for(const id of ["map","prob"])paintSelection(el(id));
+  model.tablePage=0;table();for(const id of ["map","prob","boxPlot"])paintSelection(el(id));
   updateObservationPicker();updateHideButton();
 }
 function updateObservationPicker(){
@@ -94,6 +106,7 @@ function enableSelection(div){
   div.addEventListener("pointerdown",e=>{
     if(!model.ready||e.button!==0||div._fullLayout?.dragmode!=="select"||!e.target.closest(".draglayer .nsewdrag"))return;
     e.preventDefault();e.stopImmediatePropagation();drag={...local(e),id:e.pointerId};
+    if(div.tabIndex===0)div.focus({preventScroll:true});
     div.setPointerCapture(e.pointerId);
   },true);
   div.addEventListener("pointermove",e=>{

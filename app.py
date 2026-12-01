@@ -129,7 +129,7 @@ def runs():
                              v.version,v.run,d.file,d.options,d.preview,
                              (SELECT MAX(w.version) FROM revisions w WHERE w.run=r.id) AS latest
                              FROM runs r JOIN revisions v ON v.run=r.id JOIN drafts d ON v.id=d.id
-                             ORDER BY r.project,r.test_type,r.lot,r.wafer,r.published,v.version""")
+                             ORDER BY r.project,r.lot,r.wafer,r.test_type,r.published,v.version""")
         out = []
         for row in rows:
             r = dict(row)

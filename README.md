@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
-Open the workbench in a browser. Press Ctrl+C to stop a foreground server. Use `--port` to choose a port. On the first launch with an empty database, the bundled sample appears under **Example Project / Example Measurements**. Use `python app.py --empty` to skip this import. [Local workbench](http://127.0.0.1:8765/)
+Open the workbench in a browser. Press Ctrl+C to stop a foreground server. Use `--port` to choose a port. On the first launch with an empty database, the bundled sample appears under **Example Project / SYNTH_LOT01 / SYNTH_W01 / Example Measurements**. Use `python app.py --empty` to skip this import. [Local workbench](http://127.0.0.1:8765/)
 
 ## Verify the Sample Wafer
 
@@ -33,7 +33,9 @@ Select a wafer and a metric, then open **P-chart Groups**. A curve can include s
 - On the P-chart, drag the tick-label area of either axis to pan. Double-click an X axis on the P-chart or wafer map to set its minimum, maximum, and tick count. Use **Reset Axis** to restore the default. Adjust **Point Size** to resize the circular markers for all P-chart series. Each series has a distinct color, and failed readings have a red outline.
 - **Delete Data** previews either the current run (all revisions) or every run of the current test type on this wafer. Confirm the scope to remove its measurements, custom metrics, and corresponding saved-view groups. Archived files are retained.
 - A die measured under multiple PIDs occupies one map cell. Its value color shows the mean of its valid readings. Click the cell to highlight all observations, then use **Observation** to inspect a particular PID.
-- Use **Hide selected** after a box selection to exclude readings from the P-chart and the separate box plot below it. The remaining points keep their original ranks. **Reset axes** restores hidden readings. Drag the lower-left P-chart handle to resize both panels. They share a height, and the wafer map fits its square die grid to the available width.
+- Each box has a strip of individual readings. Hover over a reading on either chart to mark its counterpart and see Die X, Die Y, value, and test item. Click or box-select readings on either chart to inspect them in the wafer map and details table.
+- Use **Hide selected** to exclude selected readings from both distributions. The remaining points keep their original ranks. **Reset axes** on the P-chart restores hidden readings.
+- Drag the lower-left P-chart handle to resize the panels. Comparison wafers arrange themselves in rows and columns to fit the available space while keeping their die grids square.
 
 
 ## File Format and Import Preview

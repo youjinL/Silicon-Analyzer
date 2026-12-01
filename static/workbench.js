@@ -12,7 +12,9 @@ const colors = {Fail:"#bf4a36",Pass:"#18847f",Unknown:"#97a8b2"};
 const probabilityView={hidden:new Set(),scope:null,reset:0};
 const gradient = [[0,"#d0e9e6"],[.35,"#82c6c1"],[.65,"#418c9a"],[1,"#184c68"]];
 const freq = {hz:1,khz:1e3,mhz:1e6,ghz:1e9};
-const label = r => r.wafer + (r.postfix ? " / "+r.postfix : " / First run") + (r.version>1?" · v"+r.version:"");
+const catalogPath = r => [r.project,r.lot,r.wafer,r.test_type];
+const runName = r => (r.postfix||"First run")+(r.version>1?" · v"+r.version:"");
+const label = r => r.wafer+" / "+runName(r);
 const unitKey = u => u.toLowerCase();
 const source = id => model.runs.find(r=>r.id===id);
 const metric = g => model.params.get(g.run)?.find(p=>p.rownum===g.row);
@@ -52,26 +54,34 @@ async function parameters(run){
   if(!model.params.has(run)) model.params.set(run,await (await api("/api/parameters/"+run)).json());
   return model.params.get(run);
 }
+const collapsedBranches=new Set();
 function drawTree(){
   const tree=el("tree");tree.replaceChildren();
   const q=el("findRun").value.trim().toLowerCase();
   const branches=new Map();
   for(const r of model.runs){
     if(r.version!==r.latest&&current()?.run!==r.id)continue;
-    if(![r.project,r.test_type,r.wafer,r.lot,r.postfix].join(" ").toLowerCase().includes(q))continue;
-    let branch=branches.get(r.project);
-    if(!branch){
-      branch=node("details");branch.open=true;branch.append(node("summary",r.project));tree.append(branch);
-      branches.set(r.project,branch);
+    const path=catalogPath(r),run=runName(r);
+    if(![...path,run].join(" ").toLowerCase().includes(q))continue;
+    let parent=tree;
+    for(const [i,name] of path.entries()){
+      const key=JSON.stringify(path.slice(0,i+1));
+      let branch=branches.get(key);
+      if(!branch){
+        branch=node("details");branch.open=Boolean(q)||!collapsedBranches.has(key);
+        branch.append(node("summary",name));
+        branch.ontoggle=()=>{
+          if(q||!branch.isConnected)return;
+          if(branch.open)collapsedBranches.delete(key);else collapsedBranches.add(key);
+        };
+        parent.append(branch);branches.set(key,branch);
+      }
+      parent=branch;
     }
-    const key=JSON.stringify([r.project,r.test_type,r.lot]);
-    let sub=branches.get(key);
-    if(!sub){
-      sub=node("div",undefined,"treebranch");sub.append(node("small",r.test_type+" / "+r.lot));
-      branch.append(sub);branches.set(key,sub);
-    }
-    const b=node("button",label(r),"run"+(current()?.run===r.id?" active":""));
-    b.onclick=report(()=>openRun(r.id));sub.append(b);
+    const active=current()?.run===r.id,b=node("button",run,"run"+(active?" active":""));
+    b.setAttribute("aria-label",[...path,run].join(" / "));
+    if(active)b.setAttribute("aria-current","true");
+    b.onclick=report(()=>openRun(r.id));parent.append(b);
   }
   if(!tree.childElementCount)tree.append(node("small","No matching wafers"));
 }
@@ -98,7 +108,7 @@ async function library(prefer){
     for(const id of ["map","prob","boxPlot"])if(el(id).data)Plotly.purge(el(id));
     for(const id of ["chooseMetrics","deleteWafer","addGroup","curves"])el(id).disabled=true;
     for(const id of ["pager","subset","resetSelection","observation","rulesPanel"])el(id).hidden=true;
-    text("probHover","");probabilityView.hidden.clear();
+    text("probHover","");text("boxHover","");probabilityView.hidden.clear();
     text("path","Data Catalog");text("source","Import a CSV or XLSX file to see wafers.");setReady(false);
   }
 }
@@ -120,7 +130,7 @@ function controls(){
   const g=current(),r=source(g.run),p=metric(g);
   for(const id of ["chooseMetrics","deleteWafer","addGroup","curves"])el(id).disabled=false;
   text("chooseMetrics","Select Metrics ("+model.groups.length+" / 20)");
-  text("path",[r.project,r.test_type,r.lot,label(r)].join("   /   "));
+  text("path",[...catalogPath(r),runName(r)].join("   /   "));
   text("source",r.file+" · "+r.n.toLocaleString("en-US")+" metrics · "+r.dies+" PIDs");
   const nav=el("groupnav");nav.replaceChildren();
   model.groups.forEach((item,i)=>{
@@ -259,18 +269,22 @@ function events(div){
   div.removeAllListeners("plotly_relayout");
   div.on("plotly_relayout",changes=>{
     if(div.id==="map")fitDieMarkers(div).catch(error=>issue(error.message));
+    else markPeerReading(div,null);
     requestAnimationFrame(()=>paintSelection(div));
-    syncXAxisTicks(div,changes).catch(error=>issue(error.message));
+    if(div.id!=="boxPlot")syncXAxisTicks(div,changes).catch(error=>issue(error.message));
   });
-  if(div.id==="prob"){
+  if(div.id==="prob"||div.id==="boxPlot"){
+    const isProb=div.id==="prob",readout=isProb?"probHover":"boxHover";
+    const peer=el(isProb?"boxPlot":"prob");
     div.removeAllListeners("plotly_hover");div.removeAllListeners("plotly_unhover");
     div.on("plotly_hover",e=>{
       const p=e.points?.[0];
-      text("probHover",p?.data.text?.[p.pointNumber]||"");
+      text(readout,p?.data.text?.[p.pointNumber]||"");
+      markPeerReading(peer,p);
     });
-    div.on("plotly_unhover",()=>text("probHover",""));
+    div.on("plotly_unhover",()=>{text(readout,"");markPeerReading(peer,null);});
     div.removeAllListeners("plotly_restyle");
-    div.on("plotly_restyle",()=>{paintSelection(div);updateHideButton();});
+    div.on("plotly_restyle",()=>{markPeerReading(div,null);paintSelection(div);updateHideButton();});
   }
 }
 function idsFor(p){return {ids:[p.record_id]};}
@@ -300,6 +314,24 @@ function plotAxis(layout,i,n){
   layout["xaxis"+suffix]={...axis,domain:[i/n+.035/n,(i+1)/n-.035/n],anchor:y};
   layout["yaxis"+suffix]={...axis,anchor:x};
   return {x,y,xaxis:layout["xaxis"+suffix],yaxis:layout["yaxis"+suffix]};
+}
+// Choose the grid that gives the limiting wafer dimension the most pixels.
+function waferDomains(count,width,height,layout){
+  const w=Math.max(1,width-layout.margin.l-layout.margin.r);
+  const h=Math.max(1,height-layout.margin.t-layout.margin.b);
+  let best=-1,grid;
+  for(let cols=1;cols<=count;cols++){
+    const rows=Math.ceil(count/cols);
+    const gapX=Math.min(32,w/cols*.3),gapY=Math.min(54,h/rows*.4);
+    const tileW=(w-(cols-1)*gapX)/cols,tileH=(h-(rows-1)*gapY)/rows;
+    const size=Math.min(tileW/layout.meta.waferAspect,tileH);
+    if(size>best){best=size;grid={cols,gapX,gapY,tileW,tileH};}
+  }
+  const {cols,gapX,gapY,tileW,tileH}=grid;
+  return Array.from({length:count},(_,i)=>{
+    const left=(i%cols)*(tileW+gapX),top=Math.floor(i/cols)*(tileH+gapY);
+    return {x:[left/w,Math.min(1,(left+tileW)/w)],y:[Math.max(0,1-(top+tileH)/h),1-top/h]};
+  });
 }
 function pointTrace(points, x,y, axisRef, marker,hover){
   return {type:"scatter",mode:"markers",x,y,xaxis:axisRef.x,yaxis:axisRef.y,
@@ -354,7 +386,10 @@ async function render(){
   const xr=range(positioned.map(p=>p.die_x),.55),yr=range(positioned.map(p=>p.die_y),.55);
   const pooled=groups.every(g=>g.common.curve)&&!model.groups.some(g=>g.comparison);
   const panels=mode==="summary"?groups.filter((g,i)=>groups.findIndex(h=>h.common.revision_id===g.common.revision_id)===i):pooled?[groups[model.active]]:groups;
-  figures.style.setProperty("--map-aspect",String(panels.length*(xr[1]-xr[0])/(yr[1]-yr[0])));
+  ml.meta={waferAspect:(xr[1]-xr[0])/(yr[1]-yr[0])};
+  if(panels.length>1)ml.margin.t=26;
+  figures.style.setProperty("--map-aspect",String(panels.length*ml.meta.waferAspect));
+  const domains=waferDomains(panels.length,el("map").clientWidth,el("map").clientHeight,ml);
   const actualUnits=groups.map(g=>g.common.unit);
   const joined=(pooled||groups.every((_,i)=>model.groups[i]?.matched))&&actualUnits.every(u=>sameDimension(u,actualUnits[0]));
   const canonical=(v,i)=>Number(convert(v,actualUnits[i],actualUnits[0]));
@@ -367,7 +402,7 @@ async function render(){
   function title(layout,a,str){layout.annotations.push({x:.5,y:1.08,xref:a.x+" domain",yref:"paper",text:str,showarrow:false});}
   panels.forEach((g,i)=>{
     const a=plotAxis(ml,i,panels.length);
-    if(panels.length===1)a.xaxis.domain=[0,1];
+    a.xaxis.domain=domains[i].x;a.yaxis.domain=domains[i].y;
     Object.assign(a.xaxis,{range:xr,title:{text:"Die X",standoff:2},dtick:1,constrain:"domain",fixedrange:true});
     Object.assign(a.yaxis,{range:yr,title:{text:i?"":"Die Y",standoff:2},dtick:1,scaleanchor:a.x,scaleratio:1,constrain:"domain",fixedrange:true});
     let pts=mode==="summary"?dies.filter(d=>d.run===g.common.revision_id).map(d=>({...d,die_x:d.x,die_y:d.y})):g.points;
@@ -413,7 +448,8 @@ async function render(){
       tr.customdata=cellIds.map(ids=>({ids:[...ids]}));
     }
     maps.push(tr);
-    if(panels.length>1)title(ml,a,String.fromCharCode(65+g.group)+" · "+escaped(g.common.wafer_id));
+    if(panels.length>1)ml.annotations.push({x:.5,y:1,xref:a.x+" domain",yref:a.y+" domain",yanchor:"bottom",
+      text:String.fromCharCode(65+g.group)+" · "+escaped(g.common.wafer_id),showarrow:false});
   });
   const panelUnits=[];
   const probPanels=actualUnits.map(u=>{
@@ -434,9 +470,9 @@ async function render(){
   const boxCounts=panelUnits.map((_,panel)=>probPanels.filter(i=>i===panel).length);
   const boxLayout=baseLayout();
   boxLayout.uirevision+=JSON.stringify(probPanels);
-  boxLayout.dragmode="zoom";
+  boxLayout.hoverdistance=10;
   boxLayout.margin={l:60,r:18,t:12,b:36};
-  const rowHeight=Math.max(32,96/groups.length),axisGap=48;
+  const rowHeight=Math.max(46,96/groups.length),axisGap=48;
   const boxArea=rowHeight*groups.length+axisGap*(panelCount-1);
   boxLayout.height=boxArea+boxLayout.margin.t+boxLayout.margin.b;
   let panelTop=boxArea;
@@ -449,7 +485,7 @@ async function render(){
     panelTop=panelBottom-axisGap;
     return a;
   });
-  const boxes=[];
+  const boxes=[],boxPoints=[];
   const axes=[],zExtent=panelUnits.map(()=>3.3);
   groups.forEach((g,i)=>{
     const panel=probPanels[i],unit=panelUnits[panel];
@@ -476,9 +512,15 @@ async function render(){
     const box=boxAxes[panel],row=box.yaxis.tickvals.length;
     box.yaxis.tickvals.push(row);
     box.yaxis.ticktext.push(escaped(name.length>24?name.slice(0,23)+"…":name));
-    boxes.push({type:"box",orientation:"h",x:xs,y0:row,xaxis:box.x,yaxis:box.y,
-      name:escaped(name),showlegend:false,width:.62,boxpoints:false,hoverinfo:"x+name",
+    boxes.push({type:"box",orientation:"h",x:xs,y0:row+.14,xaxis:box.x,yaxis:box.y,
+      name:escaped(name),showlegend:false,width:.40,boxpoints:false,hoverinfo:"skip",
       line:{color:lineColor,width:1.4},marker:{color:lineColor}});
+    // The strip uses the P-chart's exact x values and record order. Offset only the
+    // categorical coordinate so tied measurements can be picked separately.
+    boxPoints.push({type:pts.length>3000?"scattergl":"scatter",mode:"markers",x:xs,
+      y:pts.map(p=>row-.29+((p.rank*.61803398875)%1)*.19),xaxis:box.x,yaxis:box.y,
+      customdata:tr.customdata,text:tr.text,hoverinfo:"none",showlegend:false,
+      marker:{size:4,color:lineColor,opacity:.8}});
     if(g.common.curve){
       tr.mode="lines+markers";tr.line={color:lineColor,width:1.4,dash:["solid","dash","dot"][Math.floor(i/7)]};
       if(pts.length>3000)tr.type="scattergl";
@@ -487,7 +529,6 @@ async function render(){
     }
     prob.push(tr);
   });
-  if(panels.length>1)ml.margin.t=32;
   if(panelCount>1)pl.margin.t=32;
   table();
   el("mapMode").options[0].textContent=hasMergedMap?"Value / Merged Status":hasRetests?"Measured Value (retest mean)":"Measured Value";
@@ -500,16 +541,17 @@ async function render(){
       low+", "+high+"] "+c.unit+" · "+mode+" · Fail "+(g.counts.Fail||0)+" / "+g.points.length));
   });
   text("pointCount",prob.reduce((count,t)=>count+t.x.length,0)+" points");
-  text("probHover","");
+  text("probHover","");text("boxHover","");
   prepareXAxes(el("map"),ml);
   prepareXAxes(el("prob"),pl);
   await Promise.all([
     Plotly.react(el("map"),maps,ml,mapConfig),
     Plotly.react(el("prob"),prob,pl,probabilityConfig),
-    Plotly.react(el("boxPlot"),boxes,boxLayout,{...config,modeBarButtons:[["zoom2d","pan2d","resetScale2d"]]})
+    Plotly.react(el("boxPlot"),boxPoints.concat(boxes),boxLayout,{...config,modeBarButtons:[["zoom2d","pan2d","select2d","resetScale2d"]]})
   ]);
   await fitDieMarkers(el("map"));
-  events(el("map"));events(el("prob"));
+  events(el("map"));events(el("prob"));events(el("boxPlot"));
+  markPeerReading(el("prob"),null);markPeerReading(el("boxPlot"),null);
   updateObservationPicker();updateHideButton();
 }
 function plotColor(ratio){

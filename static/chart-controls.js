@@ -145,7 +145,7 @@ async function resetProbability(){
 }
 el("legendPosition").onchange=report(render);
 el("hidePoints").onclick=report(hideSelectedPoints);
-el("prob").addEventListener("keydown",report(async e=>{
+for(const id of ["prob","boxPlot"])el(id).addEventListener("keydown",report(async e=>{
   if(e.key==="Delete"&&!el("hidePoints").disabled){e.preventDefault();await hideSelectedPoints();}
 }));
 
@@ -176,7 +176,16 @@ const plotResize=new ResizeObserver(entries=>{
     const layout=plot._fullLayout;
     if(!layout||!contentRect.width||!contentRect.height)continue;
     if(Math.abs(layout.width-contentRect.width)>.5||Math.abs(layout.height-contentRect.height)>.5){
-      Plotly.relayout(plot,{autosize:true}).catch(error=>issue(error.message));
+      const changes={autosize:true};
+      if(plot.id==="map"&&plot.data.length>1){
+        const domains=waferDomains(plot.data.length,contentRect.width,contentRect.height,plot.layout);
+        domains.forEach((d,i)=>{
+          const suffix=i?String(i+1):"";
+          changes["xaxis"+suffix+".domain"]=d.x;
+          changes["yaxis"+suffix+".domain"]=d.y;
+        });
+      }
+      Plotly.relayout(plot,changes).catch(error=>issue(error.message));
     }
   }
 });
