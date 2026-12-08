@@ -1,8 +1,12 @@
 """Business regressions exercised through the same HTTP endpoints as the workbench."""
 import csv
 import io
+import json
+import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +110,86 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(len({p["raw_parameter"] for p in exported}),2)
         self.assertEqual(len({p["source_cell"] for p in exported}),144)
         self.assertEqual(self.client.post("/api/analyze",json={"groups":[dict(gs[0],unit="Hz")]}).status_code,400)
+
+    def test_custom_metric_batch_is_atomic_and_repeatable(self):
+        draft = self.upload((db.ROOT/"example_data_DC.csv").read_bytes(), "dc.csv").json
+        self.assertEqual(self.commit(draft, test_type="DFT DC Test")["state"], "completed")
+        run = draft["token"]
+        url = "/api/custom-metrics/" + run
+        specs = {}
+        for item in self.client.get("/api/parameters/" + run).json:
+            vt, index = item["name"].split("_")[-4:-2]
+            name = vt + ("_POR" if index in ("0", "1") else "_PM")
+            specs.setdefault(name, dict(name=name, unit=item["unit"], rows=[]))["rows"].append(item["rownum"])
+        groups = list(specs.values())
+        for invalid in [dict(groups[1], rows=[9999]), dict(groups[1], unit="Hz"),
+                        dict(groups[1], name=groups[0]["name"])]:
+            self.assertEqual(self.client.post(url+"/batch", json=[groups[0],invalid]).status_code, 400)
+            self.assertEqual(self.client.get(url).json, [])
+        single = self.client.post(url, json=groups[0]).json["id"]
+        ids = self.client.post(url+"/batch", json=groups).json["ids"]
+        self.assertEqual(ids[0], single)
+        self.assertEqual(len(set(ids)), 14)
+        self.assertEqual(self.client.post(url+"/batch", json=groups).json["ids"], ids)
+        self.assertEqual({r["name"]:r["rows"] for r in self.client.get(url).json},
+                         {name:spec["rows"] for name,spec in specs.items()})
+
+    def test_model_preview_scope_repair_and_save(self):
+        raw = b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nrise_A,ns,873\nfall_A,ns,845\nrise_B,ns,747\nrate,Hz,114\n"
+        draft = self.upload(raw).json
+        self.assertEqual(self.commit(draft)["state"], "completed")
+        url = "/api/custom-metrics/" + draft["token"]
+        spec = {"rule":"Combine rise and fall for channel A", "rows":[4,5], "unit":"ns"}
+        expected = {"name":"channel_A", "rows":[4,5]}
+        messages = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                messages.append((self.path, self.headers.get("Authorization"), body))
+                if "response_format" in body:
+                    self.send_error(400, "Unsupported response_format")
+                    return
+                # The first proposal references a real row excluded by the caller's filter.
+                group = expected if len(body["messages"]) > 2 else dict(expected, rows=[4,6])
+                content = json.dumps({"groups":[group]})
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"choices":[{"message":{"content":content}}]}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Provider) as provider:
+            thread = threading.Thread(target=provider.serve_forever)
+            thread.start()
+            try:
+                with patch.dict(os.environ, SILICON_LLM_MODEL="test-model", SILICON_LLM_API_KEY="test-key",
+                                SILICON_LLM_BASE_URL=f"http://127.0.0.1:{provider.server_port}/v1"):
+                    response = self.client.post(url+"/propose", json=spec)
+            finally:
+                provider.shutdown()
+                thread.join()
+        self.assertEqual(response.json, {"groups":[{"curve":"channel_A", "rows":[4,5]}]})
+        self.assertEqual(len(messages), 4)
+        path, auth, request = messages[0]
+        self.assertEqual((path, auth, request["model"]), ("/v1/chat/completions", "Bearer test-key", "test-model"))
+        sent = json.loads(request["messages"][1]["content"])
+        self.assertEqual(sent, {"rule":spec["rule"], "candidates":[
+            dict(row=4, name="rise_A", attrs={}, unit="ns"), dict(row=5, name="fall_A", attrs={}, unit="ns")]})
+        self.assertEqual(self.client.get(url).json, [])
+        self.assertEqual(self.client.post(url+"/batch", json=[dict(expected, unit="ns")]).status_code, 200)
+        curve, = self.analysis([dict(run=draft["token"], unit="ns", **response.json["groups"][0])])["groups"]
+        self.assertEqual(len(curve["points"]), 2)
+
+        with patch("grouping_agent.chat_completion", return_value='{"question":"Which channel?"}') as chat:
+            for rows in ([999], [4,7], [4,4], []):
+                self.assertEqual(self.client.post(url+"/propose", json=dict(spec, rows=rows)).status_code, 400)
+            chat.assert_not_called()
+            self.assertEqual(self.client.post(url+"/propose", json=spec).json, {"question":"Which channel?"})
+        with patch("grouping_agent.chat_completion", return_value='{"groups":[{"name":"bad","rows":[true]}]}') as chat:
+            self.assertEqual(self.client.post(url+"/propose", json=spec).status_code, 502)
+            self.assertEqual(chat.call_count, 2)
 
     def test_rename_first_run_and_revise(self):
         raw = b"Parameter,Unit,PID-1\nLOT_ID,,L\nWAFER_ID,,W\nfirst,Hz,10\n"

@@ -17,6 +17,7 @@ from openpyxl.cell import WriteOnlyCell
 from plotly.offline import get_plotlyjs
 
 import database as catalog
+import grouping_agent
 from analysis_service import analyze, die_summary, scale_unit
 from ingest import SAMPLE_PATTERN, file_hash, scan
 
@@ -110,7 +111,7 @@ def too_large(error):
 
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", grouping_model=grouping_agent.configured_model())
 
 
 @app.get("/assets/plotly.js")
@@ -172,30 +173,84 @@ def custom_metrics(revision):
         if request.method=="GET":
             rows=db.execute("SELECT id,name,unit,members FROM custom_metrics WHERE revision=? ORDER BY name",(revision,))
             return jsonify([dict(id=r["id"],name=r["name"],unit=r["unit"],rows=json.loads(r["members"])) for r in rows])
-        spec=request.get_json()
-        name=str(spec.get("name","")).strip()
-        members=spec.get("rows")
-        unit=spec.get("unit","")
-        if not name or len(name)>100 or not isinstance(members,list) or not members or any(type(n)!=int for n in members):
-            raise ValueError("Enter a curve name and select valid source metrics.")
-        if db.execute("SELECT 1 FROM parameters WHERE run=? AND name=? LIMIT 1",(revision,name)).fetchone():
-            raise ValueError("A source metric already uses this name.")
-        members=list(dict.fromkeys(members))
-        found=0
-        for start in range(0,len(members),500):
-            batch=members[start:start+500]
-            slots=",".join("?" for _ in batch)
-            for row in db.execute(f"SELECT unit FROM parameters WHERE run=? AND rownum IN ({slots})",(revision,*batch)):
-                scale_unit(row["unit"],unit)
-                found+=1
-        if found!=len(members) or not db.execute("SELECT 1 FROM revisions WHERE id=?",(revision,)).fetchone():
-            raise ValueError("A metric or the wafer data revision is no longer available.")
-        key=catalog.new_id()
-        result=db.execute("""INSERT INTO custom_metrics VALUES(?,?,?,?,?) ON CONFLICT(revision,name) DO NOTHING""",
-                          (key,revision,name,unit,json.dumps(members)))
-        if not result.rowcount:
-            raise ValueError("A custom metric in this revision already uses this name. Choose a different name.")
-        return jsonify(id=key)
+        return jsonify(id=save_custom_metric(db, revision, request.get_json()))
+
+
+def save_custom_metric(db, revision, spec, *, reuse=False):
+    if not isinstance(spec, dict):
+        raise ValueError("Expected a custom metric definition.")
+    name = spec.get("name")
+    members = spec.get("rows")
+    unit = spec.get("unit", "")
+    if (not isinstance(name, str) or not name.strip() or len(name.strip()) > 100
+            or not isinstance(unit, str) or not isinstance(members, list) or not members
+            or any(type(n) is not int for n in members)):
+        raise ValueError("Enter a curve name and select valid source metrics.")
+    name = name.strip()
+    if db.execute("SELECT 1 FROM parameters WHERE run=? AND name=? LIMIT 1", (revision, name)).fetchone():
+        raise ValueError(f"A source metric already uses the name {name}.")
+    members = list(dict.fromkeys(members))
+    found = 0
+    for start in range(0, len(members), 500):
+        batch = members[start:start+500]
+        slots = ",".join("?" for _ in batch)
+        for row in db.execute(f"SELECT unit FROM parameters WHERE run=? AND rownum IN ({slots})", (revision, *batch)):
+            scale_unit(row["unit"], unit)
+            found += 1
+    if found != len(members) or not db.execute("SELECT 1 FROM revisions WHERE id=?", (revision,)).fetchone():
+        raise ValueError("A metric or the wafer data revision is no longer available.")
+    key = catalog.new_id()
+    result = db.execute("""INSERT INTO custom_metrics VALUES(?,?,?,?,?) ON CONFLICT(revision,name) DO NOTHING""",
+                        (key, revision, name, unit, json.dumps(members)))
+    if result.rowcount:
+        return key
+    if reuse:
+        existing = db.execute("SELECT id,unit,members FROM custom_metrics WHERE revision=? AND name=?",
+                              (revision, name)).fetchone()
+        if existing and existing["unit"] == unit and set(json.loads(existing["members"])) == set(members):
+            return existing["id"]
+    raise ValueError(f"A custom metric named {name} already exists. Choose another name.")
+
+
+@app.post("/api/custom-metrics/<revision>/batch")
+def batch_custom_metrics(revision):
+    specs = request.get_json()
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("Select at least one custom metric to save.")
+    with catalog.session(write=True) as db:
+        ids = [save_custom_metric(db, revision, spec, reuse=True) for spec in specs]
+    return jsonify(ids=ids)
+
+
+@app.post("/api/custom-metrics/<revision>/propose")
+def propose_custom_metrics(revision):
+    spec = request.get_json()
+    if not isinstance(spec, dict):
+        raise ValueError("Enter a grouping rule and select source metrics.")
+    rule, rows, unit = spec.get("rule"), spec.get("rows"), spec.get("unit")
+    if not isinstance(rule, str) or not 1 <= len(rule.strip()) <= 4000:
+        raise ValueError("Enter a grouping rule of up to 4000 characters.")
+    if (not isinstance(unit, str) or not isinstance(rows, list) or not rows
+            or any(type(r) is not int or not 1 <= r <= 2**63-1 for r in rows)
+            or len(set(rows)) != len(rows)):
+        raise ValueError("Select valid source rows from the current revision.")
+    candidates = []
+    with catalog.session() as db:
+        for start in range(0, len(rows), 500):
+            batch = rows[start:start+500]
+            slots = ",".join("?" for _ in batch)
+            records = db.execute(f"""SELECT rownum,name,attrs,unit FROM parameters
+                                     WHERE run=? AND rownum IN ({slots}) ORDER BY rownum""", (revision, *batch))
+            for item in records:
+                scale_unit(item["unit"], unit)
+                candidates.append(dict(row=item["rownum"], name=item["name"], unit=item["unit"],
+                                       attrs=json.loads(item["attrs"])))
+    if len(candidates) != len(rows):
+        raise ValueError("Source metrics have changed. Reopen P-chart Groups to refresh the selection.")
+    try:
+        return jsonify(grouping_agent.propose_groups(rule.strip(), candidates))
+    except grouping_agent.ModelServiceError as error:
+        return jsonify(error=str(error)), 502
 
 
 @app.post("/api/custom-metrics/<revision>/<key>/delete")

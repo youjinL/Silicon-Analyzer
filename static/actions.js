@@ -81,7 +81,7 @@ async function publish(e){
   }catch(err){setImportPreview(err.message);el("publish").disabled=false;}
   finally{el("cancelJob").hidden=true;lockImport(false);}
 }
-let peerRequest=0;
+let peerRequest=0,peerRunId=null,peerCatalog=[];
 function autoMatch(p,run){
   const base=model.groups[0],a=metric(base),ra=source(base.run),rb=source(run);
   if(!a||base.customId||base.rows?.length>1||p.customId||!sameDimension(a.unit,p.unit))return false;
@@ -109,7 +109,7 @@ function selectedPeer(){
 }
 function peerCheck(){
   const p=selectedPeer();
-  el("equivalent").checked=Boolean(p&&autoMatch(p,el("peerRun").value));
+  el("equivalent").checked=Boolean(p&&autoMatch(p,peerRunId));
   el("equivalent").disabled=!p||!sameDimension(metric(model.groups[0]).unit,p.unit);
   el("groupForm").querySelector("button.solid").disabled=!p;
 }
@@ -132,10 +132,12 @@ function peerOptions(preferred){
   peerOffset=index<0?0:Math.floor(index/peerPageSize)*peerPageSize;
   showPeerPage(index<0?null:preferred);
 }
-async function loadPeer(){
-  const serial=++peerRequest,run=el("peerRun").value;
+async function loadPeer(run){
+  peerRunId=run;
+  const serial=++peerRequest;
   model.peerParams=[];peerOptions();
   el("peerSearch").disabled=true;
+  if(!run){text("peerStatus","Select a run to view its metrics.");return;}
   text("peerStatus","Loading metrics…");
   let list;
   try{list=await catalogMetrics(run);}
@@ -149,18 +151,50 @@ async function loadPeer(){
   const base=model.groups[0],match=list.find(p=>p.name===(base.curve||metric(base).name));
   peerOptions(match?.key);
 }
+
+function showPeerRuns(preferred=peerRunId){
+  const project=el("peerProject").value;
+  const terms=el("peerRunSearch").value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches=peerCatalog.filter(r=>{
+    if(r.project!==project)return false;
+    const path=[...catalogPath(r),runName(r)].join(" ").toLowerCase();
+    return terms.every(term=>path.includes(term));
+  });
+  const selected=matches.some(r=>r.id===preferred)?preferred:(matches.length===1?matches[0].id:null);
+  const rows=document.createDocumentFragment();
+  for(const r of matches){
+    const row=node("tr"),lot=node("label"),radio=node("input");
+    radio.type="radio";radio.name="comparisonRun";radio.value=r.id;radio.checked=r.id===selected;
+    radio.setAttribute("aria-label",[...catalogPath(r),runName(r)].join(", "));
+    radio.onchange=()=>loadPeer(r.id);
+    lot.append(radio,document.createTextNode(r.lot));row.insertCell().append(lot);
+    for(const value of [r.wafer,r.test_type,runName(r)])row.insertCell().textContent=value;
+    row.onclick=e=>{if(!e.target.closest("label,input")){radio.focus();radio.click();}};
+    rows.append(row);
+  }
+  el("peerRuns").replaceChildren(rows);
+  el("peerRuns").querySelector(":checked")?.closest("tr").scrollIntoView({block:"nearest"});
+  text("peerRunCount",matches.length?matches.length+(matches.length===1?" run":" runs"):"No matching runs. Try another project or search term.");
+  if(selected!==peerRunId)return loadPeer(selected);
+}
+
 async function openPeer(){
   if(!current())return;
   if(model.groups.length>=20)throw Error("This view supports up to 20 groups.");
-  el("peerRun").replaceChildren();
-  const latest=model.runs.filter(r=>r.latest===r.version||model.groups.some(g=>g.run===r.id));
-  latest.forEach(r=>option(el("peerRun"),r.id,[r.project,r.test_type,r.lot,label(r)].join(" / ")));
-  el("peerRun").value=latest.find(r=>r.id!==current().run)?.id||latest[0].id;
-  el("peerSearch").value="";el("groupDialog").showModal();await loadPeer();
+  const active=source(current().run);
+  peerCatalog=model.runs.filter(r=>r.latest===r.version||model.groups.some(g=>g.run===r.id));
+  const projects=[...new Set(peerCatalog.map(r=>r.project))];
+  el("peerProject").replaceChildren(...projects.map(p=>new Option(p,p)));
+  el("peerProject").value=active.project;
+  el("peerRunSearch").value="";el("peerSearch").value="";
+  const sibling=peerCatalog.find(r=>r.id!==active.id&&r.project===active.project&&r.lot===active.lot&&
+    r.wafer===active.wafer&&r.test_type===active.test_type);
+  await loadPeer(null);
+  el("groupDialog").showModal();await showPeerRuns(sibling?.id);
 }
 async function addPeer(e){
   e.preventDefault();
-  const run=el("peerRun").value,p=selectedPeer();
+  const run=peerRunId,p=selectedPeer();
   if(!p)return;
   if(model.groups.some(g=>g.run===run&&(p.customId?g.customId===p.customId:
     !g.customId&&(g.rows?.length||1)===1&&g.row===p.row))){
@@ -266,7 +300,13 @@ el("prevPage").onclick=()=>{model.tablePage--;table();};el("nextPage").onclick=(
 el("subset").onclick=report(async()=>{
   model.subset=model.subset?null:[...model.selected];model.selected.clear();await refresh();
 });
-el("addGroup").onclick=report(openPeer);el("peerRun").onchange=report(loadPeer);
+el("addGroup").onclick=report(openPeer);
+el("peerProject").onchange=el("peerRunSearch").oninput=report(()=>showPeerRuns());
+el("peerRunSearch").onkeydown=e=>{
+  if(e.key!=="Enter"||e.isComposing)return;
+  e.preventDefault();
+  (el("peerRuns").querySelector(":checked")||el("peerRuns").querySelector("input"))?.focus();
+};
 el("peerSearch").oninput=()=>peerOptions();
 el("peerPrev").onclick=()=>{peerOffset-=peerPageSize;showPeerPage();};
 el("peerNext").onclick=()=>{peerOffset+=peerPageSize;showPeerPage();};

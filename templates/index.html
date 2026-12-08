@@ -32,6 +32,14 @@
 <dialog id="curveDialog"><div class="dlghead"><h2>P-chart Groups</h2><button data-close aria-label="Close">×</button></div>
 <p id="curveScope"></p><div class="pair"><label>Metric or attribute (regex)<input id="curveFilter" type="search"></label><label>Result Type<select id="curveKind"></select></label></div>
 <p id="filterNote" role="status"></p>
+<details id="batchCurves" data-model="{{ grouping_model }}"><summary>Batch Group Testing Items</summary>
+<label for="groupRule">Grouping rule</label>
+<textarea id="groupRule" rows="3" maxlength="4000" aria-describedby="groupRuleHelp" placeholder="Describe which testing items to combine and how to name each group."></textarea>
+<p id="groupRuleHelp">{% if grouping_model %}Generate with {{ grouping_model }} using the filtered testing-item names, units, attributes and row IDs.{% else %}Set SILICON_LLM_MODEL and SILICON_LLM_BASE_URL on the workbench server, then restart it.{% endif %}</p>
+<button type="button" id="generateGroups" disabled>Generate Preview</button>
+<p id="groupPreviewStatus" role="status"></p><div id="groupPreview"></div>
+<div class="tools"><button id="plotPreview" class="solid" disabled>Plot Preview</button><button id="saveBatchGroups" disabled>Save Custom Metrics</button><button id="addBatchGroups" disabled>Add to Curves</button></div>
+<div id="groupActionStatus" class="notice" role="status"></div></details>
 <details id="manualCurves"><summary>Select Metrics for a Curve</summary><div class="tools"><button id="pickMatch">Select All Matches</button><button id="clearPick">Clear Selection</button></div><div id="curveMembers"></div><label>Curve Name<input id="curveName" maxlength="100"></label><button id="addCurve">Add Curve</button></details>
 <h3>Curves</h3><div id="curveDraft"></div><div id="curveMsg" class="notice" role="status"></div><div class="dlgfoot"><button id="clearCurves">Clear Curves</button><button class="solid" id="applyCurves">Plot Curves</button></div></dialog>
 <dialog id="metricsDialog"><div class="dlghead"><h2>Select Metrics</h2><button data-close aria-label="Close">×</button></div><label>Find source or custom metrics (regex)<input type="search" id="metricQuery"></label><div class="tools"><button id="pickMetrics">Select All Matches</button><button id="unpickMetrics">Clear This Run's Selection</button><span id="metricMatchCount" role="status"></span></div><div id="metricCatalog"></div><div class="dlgfoot"><span id="metricCount" role="status"></span><button id="useMetrics" class="solid">Apply Selection</button></div></dialog>
@@ -46,7 +54,12 @@
 <div class="pair"><label>Lot ID<input id="lot"></label><label>Wafer ID<input id="wafer"></label></div><label>Run Suffix<input id="postfix"></label>
 <label>Import Mode<select id="importMode"><option value="new">Add New Run</option><option value="revise">Revise Existing Run</option></select></label>
 <div id="previewInfo" class="notice" aria-live="polite"></div><div class="dlgfoot"><button id="preview" type="button">Preview File</button><button id="cancelJob" type="button" hidden>Cancel Import</button><button id="publish" class="solid" disabled>Confirm Import</button></div></form></dialog>
-<dialog id="groupDialog"><form id="groupForm"><div class="dlghead"><h2>Add Comparison</h2><button type="button" data-close aria-label="Close">×</button></div><label>Wafer and Run<select id="peerRun"></select></label><label>Filter Metrics<input id="peerSearch" type="search"></label><label>Metric<select id="peerMetric"></select></label><div class="tools"><button type="button" id="peerPrev" hidden>Previous</button><span id="peerStatus" role="status"></span><button type="button" id="peerNext" hidden>Next</button></div><label class="check"><input type="checkbox" id="equivalent">I verified that the design, metric definition, and required test conditions match</label><button class="solid">Add to Analysis</button></form></dialog>
+<dialog id="groupDialog" aria-labelledby="comparisonTitle"><form id="groupForm">
+<div class="dlghead"><h2 id="comparisonTitle">Add Comparison</h2><button type="button" data-close aria-label="Close">×</button></div>
+<div class="pair"><label>Project<select id="peerProject"></select></label><label>Find a run<input id="peerRunSearch" type="search" placeholder="Lot, wafer, test type or run" autofocus></label></div>
+<p id="peerRunCount" role="status"></p>
+<div class="peer-runs"><table aria-label="Comparison runs"><thead><tr><th scope="col">Lot</th><th scope="col">Wafer</th><th scope="col">Test type</th><th scope="col">Run</th></tr></thead><tbody id="peerRuns"></tbody></table></div>
+<label>Filter Metrics<input id="peerSearch" type="search"></label><label>Metric<select id="peerMetric"></select></label><div class="tools"><button type="button" id="peerPrev" hidden>Previous</button><span id="peerStatus" role="status"></span><button type="button" id="peerNext" hidden>Next</button></div><label class="check"><input type="checkbox" id="equivalent">I verified that the design, metric definition, and required test conditions match</label><button class="solid">Add to Analysis</button></form></dialog>
 <dialog id="savedDialog"><div class="dlghead"><h2>Saved Views</h2><button data-close aria-label="Close">×</button></div><div id="savedList"></div><p class="saved-empty">No saved views.</p><div id="savedMessage" class="notice" role="alert"></div></dialog>
 <dialog id="saveDialog"><form id="saveForm"><div class="dlghead"><h2>Save Current View</h2><button type="button" data-close aria-label="Close">×</button></div><label>View Name<input id="viewName" required maxlength="100"></label><button class="solid">Save</button></form></dialog>
 </body></html>

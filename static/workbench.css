@@ -100,7 +100,19 @@ dialog summary{font-size:13px;color:var(--blue)}
 .saved small{display:block;color:#476574;font-variant-numeric:tabular-nums}
 #savedList:not(:empty)+.saved-empty{display:none}
 #curveDialog{width:min(720px,94vw)}
+#groupDialog{width:min(680px,94vw)}
+.peer-runs{max-height:clamp(130px,28vh,290px);overflow:auto;border:1px solid var(--line);border-radius:5px}
+.peer-runs th,.peer-runs td{text-align:left;white-space:normal;overflow-wrap:anywhere;padding:7px 9px}
+.peer-runs label{display:flex;flex-direction:row;align-items:center;gap:7px;margin:0;cursor:pointer}
+.peer-runs input[type=radio]{min-height:0;padding:0;margin:0;accent-color:var(--water)}
+.peer-runs tr:has(:checked){background:#d0e7e7}
+@media(max-width:480px){#groupDialog .pair{grid-template-columns:1fr}}
 #curveDialog h3{margin:15px 0 4px}
+#groupRule{display:block;width:100%;resize:vertical;border:1px solid #b8cbd2;border-radius:5px;padding:8px 11px;font:inherit;font-size:14px;color:inherit}
+#groupPreview{max-height:24vh;overflow:auto;margin-bottom:10px}
+#groupPreview td,#groupPreview th{text-align:left;white-space:normal;overflow-wrap:anywhere}
+#groupPreview td:first-child{font-weight:600}
+#groupPreview tbody tr{cursor:auto}
 #curveMembers{max-height:230px;overflow:auto;padding:4px}
 #curveMembers label{overflow-wrap:anywhere;margin:5px 0}
 .curve-line{display:flex;align-items:center;gap:7px;padding:4px 0}
