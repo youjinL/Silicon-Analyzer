@@ -48,6 +48,96 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(result.status_code,200,result.get_data(as_text=True)[:300])
         return result.json
 
+    def stage_sample(self):
+        raw = (b"Parameter,Unit,PID-1,PID-2,PID-3\nLOT_ID,,L,L,L\nWAFER_ID,,W,W,W\n"
+               b"DIE_X,,0,0,1\nDIE_Y,,0,0,1\nSITE,,A,B,C\n"
+               b"Vmin,vol.,1.25,1.10,\nVmin,vol.,1.2,1.3,ERR\nTemp,degC,25,-40,0\n")
+        draft = self.upload(raw, opts='{"unit_map":{"vol.":"V"}}').json
+        self.assertEqual(draft["duplicate_names"], 1)
+        self.assertEqual(self.commit(draft)["state"], "completed")
+        return draft["token"]
+
+    def test_partial_curve_never_passes_and_fail_dominates(self):
+        run = self.stage_sample()
+        curve = dict(run=run, rows=[7, 8], curve="Both", unit="mV", low="1200")
+        data = self.analysis([curve])
+        self.assertEqual([d["status"] for d in data["dies"]], ["Fail", "Unknown"])
+        points = data["groups"][0]["points"]
+        partial = self.analysis([curve], subset=[points[0]["record_id"]])
+        self.assertEqual(partial["groups"][0]["dies"], partial["dies"])
+        die = partial["dies"][0]
+        self.assertEqual((die["present"], die["expected"], die["status"]), (1, 2, "Unknown"))
+        self.assertIn("Missing 1", die["reason"])
+        for ids, expected in [([0, 3], "Pass"), ([1], "Fail")]:
+            result = self.analysis([curve], subset=[points[i]["record_id"] for i in ids])
+            self.assertEqual(result["dies"][0]["status"], expected)
+
+    def test_stable_mixed_export_and_scope(self):
+        run = self.stage_sample()
+        a = dict(run=run, row=7, unit="mV", low="1200")
+        b = dict(run=run, rows=[7, 8], unit="V", curve="Both")
+        headers = []
+        for groups in ([a, b], [b, a]):
+            result = self.analysis(groups)
+            for fmt in ("csv", "xlsx"):
+                response = self.client.post("/api/export", json=dict(snapshot=result["snapshot"], format=fmt))
+                if fmt == "csv":
+                    data = list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"))))
+                else:
+                    data = list(load_workbook(io.BytesIO(response.data))["Measurements"].values)
+                headers.append(list(data[0]))
+                rows = [dict(zip(data[0], r)) for r in data[1:]]
+                self.assertEqual(len(rows), 9)
+                self.assertEqual(sum(r["curve"] == "Both" for r in rows), 6)
+                self.assertEqual({r["original_unit"] for r in rows}, {"vol."})
+                self.assertEqual({r["source_unit"] for r in rows}, {"V"})
+                self.assertEqual({r["site"] for r in rows}, {"A", "B", "C"})
+        self.assertTrue(all(h == headers[0] for h in headers))
+        denied = self.client.post("/api/export", json=dict(snapshot=result["snapshot"], scope="hidden"))
+        self.assertEqual(denied.status_code, 400)
+        failed = self.client.post("/api/export", json=dict(snapshot=result["snapshot"], scope="failed"))
+        self.assertEqual([r["source_cell"] for r in csv.DictReader(io.StringIO(failed.data.decode("utf-8-sig")))], ["D7"])
+        rid = result["groups"][1]["points"][1]["record_id"]
+        response = self.client.post("/api/export", json=dict(snapshot=result["snapshot"], scope="hidden",
+                                                             group_ids={"1":[rid]}))
+        row, = csv.DictReader(io.StringIO(response.data.decode("utf-8-sig")))
+        self.assertEqual((row["group_id"],row["export_scope"],row["source_cell"]), ("2","hidden","D7"))
+
+    def test_engineering_units_and_limits(self):
+        from decimal import Decimal
+        from engineering_units import conversion, convert_value
+        for unit, target, value, expected in [
+            ("mA", "MA", "1", "1e-9"), ("uA", "nA", "1", "1000"), ("μs", "ps", "1", "1e6"),
+            ("MΩ", "mΩ", "1", "1e9"), ("kΩ", "Ω", "2", "2000"), ("mW", "W", "2", ".002"),
+            ("%", "ppm", "1", "10000"), ("ratio", "%", "0.3", "30"),
+            ("°C", "K", "-40", "233.15"), ("K", "degC", "273.15", "0"),
+            ("hz", "MHz", "1000000", "1"), ("mHz", "MHz", "1", "1e-9")]:
+            self.assertEqual(convert_value(Decimal(value), conversion(unit, target)), Decimal(expected))
+        for pair in [("vol.","V"), ("","V"), ("s","mV"), ("MHz","mA")]:
+            with self.assertRaises(ValueError):
+                conversion(*pair)
+        run = self.stage_sample()
+        temp = self.analysis([dict(run=run,row=9,unit="K",low="233.15",high="298.15")])
+        self.assertEqual(temp["groups"][0]["counts"], {"Pass":3})
+
+    def test_quality_and_comparison_verification(self):
+        run = self.stage_sample()
+        a = dict(run=run,row=7,unit="V")
+        b = dict(run=run,row=8,unit="mV")
+        data = self.analysis([a,b])
+        self.assertEqual(data["groups"][0]["points"][0]["reason"], "No limits set")
+        self.assertEqual(data["groups"][0]["points"][2]["quality"], "Missing")
+        self.assertEqual(data["groups"][1]["points"][2]["quality"], "Invalid")
+        a.update(low="1.2",matched=True,linked=True)
+        b.update(low="1200",matched=True,linked=True)
+        def check():
+            return self.client.post("/api/analyze",json=dict(groups=[a,b])).status_code
+        self.assertEqual(check(), 400)
+        a["verification"] = b["verification"] = "Engineer verified"
+        self.assertEqual(check(), 200)
+        b["low"] = "1300"
+        self.assertEqual(check(), 400)
+
     def test_reference_retest_and_snapshot(self):
         data=(db.ROOT/"example_data.csv").read_bytes()
         preview=self.upload(data).json

@@ -11,11 +11,11 @@ const palette = [
 const colors = {Fail:"#bf4a36",Pass:"#18847f",Unknown:"#97a8b2"};
 const probabilityView={hidden:new Set(),scope:null,reset:0};
 const gradient = [[0,"#d0e9e6"],[.35,"#82c6c1"],[.65,"#418c9a"],[1,"#184c68"]];
-const freq = {hz:1,khz:1e3,mhz:1e6,ghz:1e9};
+
 const catalogPath = r => [r.project,r.lot,r.wafer,r.test_type];
 const runName = r => (r.postfix||"First run")+(r.version>1?" · v"+r.version:"");
 const label = r => r.wafer+" / "+runName(r);
-const unitKey = u => u.toLowerCase();
+
 const source = id => model.runs.find(r=>r.id===id);
 const metric = g => model.params.get(g.run)?.find(p=>p.rownum===g.row);
 const current = () => model.groups[model.active];
@@ -51,7 +51,12 @@ async function api(path, options={}) {
 }
 const post=(path,obj)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(obj)});
 async function parameters(run){
-  if(!model.params.has(run)) model.params.set(run,await (await api("/api/parameters/"+run)).json());
+  if(!model.params.has(run)){
+    const list=await (await api("/api/parameters/"+run)).json(),counts=new Map();
+    for(const p of list)counts.set(p.name,(counts.get(p.name)||0)+1);
+    for(const p of list)p.duplicate=counts.get(p.name)>1;
+    model.params.set(run,list);
+  }
   return model.params.get(run);
 }
 const collapsedBranches=new Set();
@@ -99,8 +104,11 @@ function drawTree(){
   }
   if(!tree.childElementCount)tree.append(node("small","No matching wafers"));
 }
+function resetComparison(){
+  for(const g of model.groups){g.matched=false;g.linked=false;delete g.verification;}
+}
 function group(run,p){
-  return {run,row:p.rownum,unit:unitKey(p.unit)==="hz"?"MHz":p.unit,low:"",high:"",linked:false,matched:false};
+  return {run,row:p.rownum,unit:unitKey(p.unit)==="Hz"?"MHz":p.unit,low:"",high:"",linked:false,matched:false};
 }
 async function openRun(id){
   const epoch=++model.catalogEpoch;
@@ -108,16 +116,17 @@ async function openRun(id){
   if(epoch!==model.catalogEpoch)return;
   const p=list.find(v=>v.attrs.kind?.toLowerCase()==="measure")||list[0];
   if(!p)throw Error("This run has no metrics.");
-  probabilityView.hidden.clear();
+  probabilityView.hidden.clear();el("exportScope").value="details";
   model.groups=[group(id,p)];model.active=0;model.selected.clear();model.subset=null;
-  el("failOnly").checked=false;el("rerank").checked=false;el("findMetric").value="";
+  el("distribution").value="all";el("mapMode").value="value";el("findMetric").value="";
   controls();await refresh();
 }
 async function library(prefer){
   model.runs=await (await api("/api/catalog")).json();drawTree();
+  clearHistory();
   if(model.runs.length)await openRun(prefer||model.runs.find(r=>r.latest===r.version).id);
   else{
-    model.groups=[];model.result=null;model.selected.clear();model.subset=null;model.version++;
+    model.groups=[];model.result=null;el("groupnav").hidden=true;model.selected.clear();model.subset=null;model.version++;
     for(const id of ["groupnav","groupRules","metric","unit","rows","probNote","rowCount","pointCount","update"])el(id).replaceChildren();
     for(const id of ["map","prob","boxPlot"])if(el(id).data)Plotly.purge(el(id));
     markHoveredReading(null);
@@ -125,6 +134,8 @@ async function library(prefer){
     for(const id of ["pager","subset","resetSelection","observation","rulesPanel"])el(id).hidden=true;
     el("mapHover").hidden=true;text("mapHover","");
     text("probHover","");text("boxHover","");probabilityView.hidden.clear();
+    document.querySelector(".overview").hidden=true;
+    text("colorKey","");el("empty").hidden=false;text("empty","Import a CSV or XLSX file to start an analysis.");
     text("path","Data Catalog");text("source","Import a CSV or XLSX file to see wafers.");setReady(false);
   }
 }
@@ -152,7 +163,7 @@ function controls(){
   model.groups.forEach((item,i)=>{
     const itemName=item.curve||metric(item).name;
     const sameName=model.groups.some((other,j)=>j!==i&&(other.curve||metric(other).name)===itemName);
-    const name=sameName?itemName+" · "+label(source(item.run)):itemName;
+    const name=String.fromCharCode(65+i)+(sameName?" ["+item.row+"] ":"  ")+itemName+(sameName?" · "+label(source(item.run)):"");
     const chip=node("span",undefined,"analysis-chip"),b=node("button",name,i===model.active?"active":"");
     b.title=name;
     b.setAttribute("aria-pressed",String(i===model.active));
@@ -166,18 +177,19 @@ function controls(){
         model.groups.splice(i,1);
         if(i<model.active)model.active--;
         else if(i===model.active)model.active=Math.min(i,model.groups.length-1);
-        if(model.groups.length===1){current().linked=false;current().matched=false;}
+        if(!i||model.groups.filter(v=>v.matched).length<2)resetComparison();
         model.selected.clear();el("findMetric").value="";controls();await refresh();
       });
       chip.append(close);
     }
     nav.append(chip);
   });
+  nav.hidden=model.groups.length<2;
   el("addGroup").disabled=model.groups.length>=20;
   text("metricLabel",g.rows?"Wafer Map Metric":"Current Metric");
   fillMapChoices();
   el("unit").replaceChildren();
-  const units=freq[unitKey(p.unit)]?["Hz","kHz","MHz","GHz"]:[p.unit];
+  const units=unitChoices(p.unit);
   for(const u of units)option(el("unit"),u,u||"No unit");
   el("unit").value=units.find(u=>unitKey(u)===unitKey(g.unit));
   el("low").value=g.low;el("high").value=g.high;
@@ -188,8 +200,11 @@ function controls(){
 function setReady(ready){
   model.ready=ready;el("download").disabled=!ready;el("saveView").disabled=!ready;
   updateHideButton();
+  for(const id of ["undo","redo","subset","restoreHidden","distribution","mapMode","legendPosition","exportScope"])
+    el(id).disabled=!ready;
+  if(ready){model.editError=false;updateCounts();recordState();syncHistory();}
 }
-function settings(){return {groups:model.groups.map(g=>({...g})),rerank:el("rerank").checked,subset:model.subset};}
+function settings(){return {groups:model.groups.map(g=>({...g})),rerank:reranking(),subset:model.subset};}
 function queue(){
   model.version++;clearTimeout(model.timer);setReady(false);text("update","Updating…");
   model.timer=setTimeout(report(refresh),140);
@@ -204,38 +219,32 @@ async function refresh(){
     model.result=data;
     const allowed=new Set(data.groups.flatMap(g=>g.points.map(p=>p.record_id)));
     model.selected=new Set([...model.selected].filter(id=>allowed.has(id)));
+    probabilityView.hidden=new Set([...probabilityView.hidden].filter(id=>allowed.has(id)));
     await render();
     if(version===model.version){setReady(true);text("update","Up to date");issue("");}
   }catch(e){
     if(version!==model.version)return;
-    text("update","Changes could not be applied");issue(e.message);
+    model.editError=!!journal.current;syncHistory();text("update","Not applied · previous result");issue(e.message);
   }
-}
-function sameDimension(a,b){
-  return unitKey(a)===unitKey(b)||Boolean(freq[unitKey(a)]&&freq[unitKey(b)]);
-}
-function convert(v,from,to){
-  if(v===""||unitKey(from)===unitKey(to))return v;
-  // Frequency prefixes differ by powers of ten. Shift the decimal exponent without rounding digits.
-  const shift=Math.round(Math.log10(freq[unitKey(from)]/freq[unitKey(to)]));
-  const parts=String(v).split(/e/i);
-  return parts[0]+"e"+(Number(parts[1]||0)+shift);
 }
 function limits(){
   const g=current();if(!g)return;
   if(el("mapMode").value==="value")el("mapMode").value="status";
   for(const field of ["low","high"])g[field]=el(field).value.trim();
-  if(g.linked)for(const other of model.groups.filter(v=>v!==g&&v.linked)){
-    for(const field of ["low","high"])other[field]=convert(g[field],g.unit,other.unit);
-  }
   queue();
+  if(g.linked)for(const other of model.groups.filter(v=>v!==g&&v.linked)){
+    for(const field of ["low","high"]){
+      try{other[field]=convert(g[field],g.unit,other.unit);}
+      catch{return;} // The queued request validates incomplete edits and blocks export.
+    }
+  }
 }
 function pretty(x){return x===null||x===undefined?"—":Number(x).toLocaleString("en-US",{maximumSignificantDigits:8});}
 function selectedIds(ids,event){choosePoints(new Set(ids),event);}
-function visibleRows(){
+function visibleRows(scope="details"){
   if(!model.result)return [];
   return model.result.groups.flatMap((g,i)=>g.points.filter(p=>
-    (!el("failOnly").checked||p.status==="Fail")&&(!model.selected.size||model.selected.has(p.record_id))
+    included(p,scope)
   ).map(p=>({g,i,p})));
 }
 function table(){
@@ -247,14 +256,15 @@ function table(){
   for(const {g,i,p} of items.slice(model.tablePage*150,(model.tablePage+1)*150)){
     const tr=node("tr");tr.tabIndex=0;
     if(model.selected.has(p.record_id))tr.className="chosen";
-    for(const [j,v] of [groupName(g,i),p.pid,p.die_x,p.die_y,pretty(p.value),g.common.unit,p.status,g.members[p.rownum].name,p.source_cell].entries()){
+    for(const [j,v] of [groupName(g,i),p.pid,p.die_x,p.die_y,pretty(p.value),g.common.unit,p.status,p.quality,p.reason||"—",g.members[p.rownum].name,p.source_cell].entries()){
       const td=node("td",v??"—");if(j===6)td.className=p.status.toLowerCase();tr.append(td);
     }
     tr.onclick=e=>selectedIds([p.record_id],e);tr.onkeydown=e=>{if(e.key==="Enter")tr.click();};body.append(tr);
   }
-  text("rowCount",items.length+" readings"+(model.selected.size?" · Selection active":""));
+  text("rowCount",items.length+(items.length===1?" reading":" readings")+(model.selected.size?" · Selection active":""));
   el("resetSelection").hidden=!model.selected.size;
   el("subset").hidden=!model.selected.size&&!model.subset;
+  if(model.ready)updateCounts();
   text("subset",model.subset?"Return to Full Dataset":"Analyze Selection");
 }
 const config={displaylogo:false,responsive:true,doubleClick:false,showAxisRangeEntryBoxes:false};
@@ -363,27 +373,12 @@ function pointTrace(points, x,y, axisRef, marker,hover){
 }
 function escaped(v){return String(v??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
 function mergedDiePoints(group){
-  const dies=new Map();
-  const memberCount=Object.keys(group.members).length;
-  for(const p of group.points){
-    if(p.die_x===null||p.die_y===null)continue;
-    const key=p.die_x+","+p.die_y;
-    if(!dies.has(key))dies.set(key,{die_x:p.die_x,die_y:p.die_y,ids:[],rows:new Set(),fail:0,unknown:0});
-    const d=dies.get(key);
-    d.ids.push(p.record_id);d.rows.add(p.rownum);
-    if(p.status==="Fail")d.fail++;
-    if(p.status==="Unknown")d.unknown++;
-  }
-  return Array.from(dies.values(),d=>{
-    let status="Pass";
-    if(d.fail)status="Fail";
-    else if(d.unknown||d.rows.size<memberCount)status="Unknown";
-    return {die_x:d.die_x,die_y:d.die_y,ids:d.ids,status,
-      detail:"Merged "+d.rows.size+" / "+memberCount+" member metrics, "+d.fail+" failed readings"};
-  });
+  return group.dies.map(d=>({...d,die_x:d.x,die_y:d.y,
+    detail:d.present+" / "+d.expected+" members · "+d.failed+" failed readings "+d.reason}));
 }
 // A map cell is a physical die. Keep each PID's source IDs for drill-down.
-function observationCells(points){
+function observationCells(points,groupDies){
+  const decisions=new Map(groupDies.map(d=>[d.x+","+d.y,d]));
   const positions=new Map();
   for(const point of points){
     const key=point.die_x+","+point.die_y;
@@ -394,15 +389,17 @@ function observationCells(points){
     if(items.length===1)return items[0];
     const values=items.filter(p=>p.value!==null);
     const value=values.length?values.reduce((mean,p)=>mean+Number(p.value)/values.length,0):null;
-    const status=items.some(p=>p.status==="Fail")?"Fail":items.every(p=>p.status==="Pass")?"Pass":"Unknown";
-    return {die_x:items[0].die_x,die_y:items[0].die_y,ids:items.map(p=>p.record_id),status,value,
+    const die=decisions.get(items[0].die_x+","+items[0].die_y);
+    const status=die?.status??(items.some(p=>p.status==="Fail")?"Fail":items.every(p=>p.status==="Pass")?"Pass":"Unknown");
+    return {die_x:items[0].die_x,die_y:items[0].die_y,ids:items.map(p=>p.record_id),status,value,reason:die?.reason,
       detail:items.length+" PIDs · mean of "+values.length+" valid readings"};
   });
 }
 async function render(){
   if(!model.result)return;
   const {groups,dies}=model.result;const mode=el("mapMode").value;
-  const maps=[],prob=[],ml=baseLayout(),pl=baseLayout();
+  const maps=[],prob=[],ml=baseLayout(),pl=baseLayout(),scales=[];
+  pl.shapes=[];
   ml.uirevision+=":"+mapReset;
   const allPoints=groups.flatMap(g=>g.points);
   const positioned=allPoints.filter(p=>p.die_x!==null&&p.die_y!==null);
@@ -418,7 +415,7 @@ async function render(){
   const canonical=(v,i)=>Number(convert(v,actualUnits[i],actualUnits[0]));
   const allVals=joined?groups.flatMap((g,i)=>g.points.filter(p=>p.value!==null).map(p=>canonical(p.value,i))):[];
   const shared=range(allVals);
-  if(shared[0]===shared[1])shared[1]+=1;
+
   ml.annotations=[];pl.annotations=[];
   let hasMergedMap=false;
   let hasRetests=false;
@@ -428,7 +425,7 @@ async function render(){
     a.xaxis.domain=domains[i].x;a.yaxis.domain=domains[i].y;
     Object.assign(a.xaxis,{range:xr,title:{text:"Die X",standoff:2},dtick:1,constrain:"domain",fixedrange:true});
     Object.assign(a.yaxis,{range:yr,title:{text:i?"":"Die Y",standoff:2},dtick:1,scaleanchor:a.x,scaleratio:1,constrain:"domain",fixedrange:true});
-    let pts=mode==="summary"?dies.filter(d=>d.run===g.common.revision_id).map(d=>({...d,die_x:d.x,die_y:d.y})):g.points;
+    let pts=mode==="summary"?mergedDiePoints({dies:dies.filter(d=>d.run===g.common.revision_id)}):g.points;
     const config=model.groups[g.group];
     const merged=mode!=="summary"&&config.rows&&mapMember(config)==="merged";
     if(config.rows&&mode!=="summary"){
@@ -437,13 +434,16 @@ async function render(){
         hasMergedMap=true;
       }else pts=pts.filter(p=>p.rownum===mapMember(config));
     }
-    pts=pts.filter(p=>p.die_x!==null&&p.die_y!==null&&(!el("failOnly").checked||p.status==="Fail"));
+    pts=pts.filter(p=>p.die_x!==null&&p.die_y!==null&&(!failsOnly()||p.status==="Fail"));
     if(!merged&&mode!=="summary"){
-      pts=observationCells(pts);
+      pts=observationCells(pts,config.rows?.length>1?[]:g.dies);
       if(pts.some(p=>p.ids))hasRetests=true;
     }
     const vals=g.points.filter(p=>p.value!==null).map(p=>Number(p.value));
     const bounds=joined?shared:range(vals);
+    if(!merged&&mode==="value"&&vals.length&&(!joined||!scales.length)){
+      scales.push({bounds,unit:joined?actualUnits[0]:g.common.unit,group:joined?"":String.fromCharCode(65+g.group)});
+    }
     const color=pts.map(p=>{
       if(merged||mode!=="value")return colors[p.status];
       if(p.value===null)return "#aab4b9";
@@ -452,7 +452,7 @@ async function render(){
     });
     const tr=pointTrace(pts,pts.map(p=>p.die_x),pts.map(p=>p.die_y),a,
       {symbol:"square",color,line:{width:.4,color:"#568494"}},
-      pts.map(p=>escaped(p.pid||"Die")+" ("+p.die_x+", "+p.die_y+")<br>"+(p.value!=null?pretty(p.value)+" "+escaped(g.common.unit)+" · ":"")+p.status+(p.detail?"<br>"+p.detail:"")));
+      pts.map(p=>escaped(p.pid||"Die")+" ("+p.die_x+", "+p.die_y+")<br>"+(p.value!=null?pretty(p.value)+" "+escaped(g.common.unit)+" · ":"")+p.status+(p.reason?" · "+escaped(p.reason):"")+(p.detail?"<br>"+p.detail:"")));
     if(merged){
       delete tr.hovertemplate;
       tr.hoverinfo="none";
@@ -470,7 +470,7 @@ async function render(){
         if(peer===g||peer.common.revision_id!==g.common.revision_id)continue;
         for(const p of peer.points){
           const index=cellsByPid.get(p.pid);
-          if(index!==undefined&&(!el("failOnly").checked||p.status==="Fail"))cellIds[index].add(p.record_id);
+          if(index!==undefined&&(!failsOnly()||p.status==="Fail"))cellIds[index].add(p.record_id);
         }
       }
       tr.customdata=cellIds.map(ids=>({ids:[...ids]}));
@@ -479,6 +479,7 @@ async function render(){
     if(panels.length>1)ml.annotations.push({x:.5,y:1,xref:a.x+" domain",yref:a.y+" domain",yanchor:"bottom",
       text:String.fromCharCode(65+g.group)+" · "+escaped(g.common.wafer_id),showarrow:false});
   });
+  drawColorKey(scales,hasMergedMap);
   const panelUnits=[];
   const probPanels=actualUnits.map(u=>{
     const existing=(pooled||joined)?panelUnits.findIndex(base=>sameDimension(u,base)):-1;
@@ -486,7 +487,9 @@ async function render(){
     panelUnits.push(u);return panelUnits.length-1;
   });
   const panelCount=panelUnits.length;
-  const scope=JSON.stringify(model.groups.map(g=>[g.run,g.rows||g.row]));
+  const scope=plotScope();
+  document.querySelector(".plot-frame").style.minWidth=panelCount>1?(panelCount*243+36)+"px":"0";
+  el("map").style.minHeight=panels.length>2?(Math.ceil(panels.length/2)*220)+"px":"240px";
   if(scope!==probabilityView.scope){
     probabilityView.hidden.clear();probabilityView.scope=scope;
   }
@@ -502,7 +505,7 @@ async function render(){
   boxLayout.margin={l:60,r:18,t:12,b:36};
   const rowHeight=Math.max(46,96/groups.length),axisGap=48;
   const boxArea=rowHeight*groups.length+axisGap*(panelCount-1);
-  boxLayout.height=boxArea+boxLayout.margin.t+boxLayout.margin.b;
+  el("boxPlot").style.setProperty("--box-height",(boxArea+boxLayout.margin.t+boxLayout.margin.b)+"px");
   let panelTop=boxArea;
   const boxAxes=panelUnits.map((unit,panel)=>{
     const a=plotAxis(boxLayout,panel,panelCount);
@@ -514,12 +517,14 @@ async function render(){
     return a;
   });
   const boxes=[],boxPoints=[];
+  const limitLines=new Set();boxLayout.shapes=[];
   const axes=[],zExtent=panelUnits.map(()=>3.3);
   groups.forEach((g,i)=>{
     const panel=probPanels[i],unit=panelUnits[panel];
     const a=axes[panel]??(axes[panel]=plotAxis(pl,panel,panelCount));
+    if(panelCount>1)a.xaxis.domain=[(panel+.09)/panelCount,(panel+.94)/panelCount];
     const pts=g.points.filter(p=>p.z!==undefined&&!probabilityView.hidden.has(p.record_id)&&
-      (!el("failOnly").checked||p.status==="Fail"));
+      (!failsOnly()||p.status==="Fail"));
     if(g.common.curve)pts.sort((a,b)=>a.rank-b.rank);
     const xs=pts.map(p=>Number(convert(p.value,g.common.unit,unit)));
     Object.assign(a.xaxis,probabilityFrame,{title:{text:escaped(unit),standoff:2}});
@@ -535,9 +540,24 @@ async function render(){
     delete tr.hovertemplate;tr.hoverinfo="none";
     const name=g.common.curve||g.common.raw_parameter;
     const legendLimit=bottom?46:Math.max(12,Math.floor(el("prob").clientWidth*.30/6));
-    tr.name=escaped(name.length>legendLimit?name.slice(0,legendLimit-1)+"…":name)+" ("+pts.length+")";
-    tr.showlegend=true;tr.legendgroup="group"+i;
+    tr.name=(groups.length>1?String.fromCharCode(65+i)+" · ":"")+escaped(name.length>legendLimit?name.slice(0,legendLimit-1)+"…":name)+" ("+pts.length+")";
+    tr.showlegend=true;pl.legend.itemclick=false;pl.legend.itemdoubleclick=false;tr.legendgroup="group"+i;
     const box=boxAxes[panel],row=box.yaxis.tickvals.length;
+    for(const [key,caption] of [["low_limit","LSL"],["high_limit","USL"]]){
+      const raw=g.common[key];
+      if(raw==null||raw==="")continue;
+      const x=Number(convert(raw,g.common.unit,unit)),id=[panel,key,x].join("/");
+      const line={type:"line",xref:a.x,yref:a.y+" domain",x0:x,x1:x,y0:0,y1:1,
+        line:{color:colors.Fail,width:1.4,dash:"dash"}};
+      if(!limitLines.has(id)){
+        limitLines.add(id);
+        pl.shapes.push(line);
+        pl.annotations.push({text:caption+" "+pretty(x),showarrow:false,x,xref:a.x,y:.97,yref:a.y+" domain",
+          xanchor:key==="low_limit"?"right":"left",yanchor:"top",bgcolor:"rgba(255,255,255,.92)",
+          font:{size:10,color:colors.Fail}});
+      }
+      boxLayout.shapes.push({...line,xref:box.x,yref:box.y,y0:row-.45,y1:row+.45});
+    }
     box.yaxis.tickvals.push(row);
     box.yaxis.ticktext.push(escaped(name.length>24?name.slice(0,23)+"…":name));
     boxes.push({type:"box",orientation:"h",x:xs,y0:row+.14,xaxis:box.x,yaxis:box.y,
@@ -560,15 +580,15 @@ async function render(){
   if(panelCount>1)pl.margin.t=32;
   table();
   el("mapMode").options[0].textContent=hasMergedMap?"Value / Merged Status":hasRetests?"Measured Value (retest mean)":"Measured Value";
-  text("probNote",probabilityView.hidden.size?probabilityView.hidden.size+" hidden · Reset axes to restore":"");
+  text("probNote",probabilityView.hidden.size?probabilityView.hidden.size+" hidden in distributions only · Original ranks retained":"");
   const legend=el("groupRules");legend.replaceChildren();el("rulesPanel").hidden=groups.length<2;
   if(groups.length>1)groups.forEach((g,i)=>{
     const c=g.common,low=c.low_limit||"−∞",high=c.high_limit||"+∞";
     const mode=model.groups[i]?.linked?"Synced":"Independent";
     legend.append(node("p",groupName(g,i)+" "+c.wafer_id+" / "+(c.run_postfix||"First run")+" "+(c.curve?Object.keys(g.members).length+" metrics":c.raw_parameter)+" ["+
-      low+", "+high+"] "+c.unit+" · "+mode+" · Fail "+(g.counts.Fail||0)+" / "+g.points.length));
+      low+", "+high+"] "+c.unit+" · "+mode+" · "+(model.groups[i].verification||"Independent")+" · Fail "+(g.counts.Fail||0)+" / "+g.points.length));
   });
-  text("pointCount",prob.reduce((count,t)=>count+t.x.length,0)+" points");
+
   el("mapHover").hidden=!hasMergedMap;text("mapHover","");
   text("probHover","");text("boxHover","");
   prepareXAxes(el("map"),ml);
@@ -581,7 +601,7 @@ async function render(){
   await fitDieMarkers(el("map"));
   events(el("map"));events(el("prob"));events(el("boxPlot"));
   markHoveredReading(null);
-  updateObservationPicker();updateHideButton();
+  updateObservationPicker();updateHideButton();recordState();
 }
 function plotColor(ratio){
   const t=Math.max(0,Math.min(1,ratio));

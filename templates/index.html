@@ -1,26 +1,35 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Silicon Analyzer · Wafer Analysis</title><link rel="stylesheet" href="/static/workbench.css">
-<script defer src="/assets/plotly.js"></script><script defer src="/static/workbench.js"></script><script defer src="/static/selection.js"></script><script defer src="/static/chart-controls.js"></script><script defer src="/static/curves.js"></script><script defer src="/static/metric-library.js"></script><script defer src="/static/actions.js"></script></head>
+<title>Silicon Analyzer · Wafer Analysis</title><link rel="stylesheet" href="/static/workbench.css"><link rel="stylesheet" href="/static/workspace.css">
+<script id="unitRegistry" type="application/json">{{ unit_registry|tojson }}</script>
+<script defer src="/assets/plotly.js"></script><script defer src="/static/workbench.js"></script><script defer src="/static/selection.js"></script><script defer src="/static/chart-controls.js"></script><script defer src="/static/curves.js"></script><script defer src="/static/metric-library.js"></script><script defer src="/static/analysis-tools.js"></script><script defer src="/static/actions.js"></script></head>
 <body>
-<header class="mast"><a href="/" class="brand"><span class="mark" aria-hidden="true">◈</span>Silicon Analyzer</a><div class="tools"><button id="openSaved">Saved Views</button><button id="saveView">Save View</button><button class="solid" id="import">+ Import Data</button></div></header>
-<div class="layout"><aside class="library"><h2>Data Catalog</h2><button id="deleteWafer" disabled>Delete Data…</button><label class="search"><span aria-hidden="true">⌕</span><input id="findRun" placeholder="Filter catalog" aria-label="Filter the data catalog"></label><nav id="tree" aria-label="Wafer catalog"></nav><button id="resizeLibrary" type="button" title="Resize data catalog" aria-label="Resize data catalog with left and right arrow keys"></button></aside>
+<header class="mast"><button id="toggleCatalog" aria-expanded="true" aria-controls="catalog">☰ Catalog</button><a href="/" class="brand"><span class="mark" aria-hidden="true">◈</span>Silicon Analyzer</a><div class="tools">
+<button id="undo" disabled title="Undo analysis (Ctrl+Z)">↶ Undo</button><button id="redo" disabled title="Redo analysis (Ctrl+Y)">↷ Redo</button><button id="openSaved">Saved Views</button><button id="saveView">Save View</button><button class="solid" id="import">+ Import Data</button></div></header>
+<div class="layout"><aside class="library" id="catalog"><h2>Data Catalog</h2><label class="search"><span aria-hidden="true">⌕</span><input id="findRun" placeholder="Filter catalog" aria-label="Filter the data catalog"></label><nav id="tree" aria-label="Wafer catalog"></nav><details class="manage"><summary>Manage data</summary><button id="deleteWafer" disabled>Delete Data…</button></details><button id="resizeLibrary" type="button" title="Resize data catalog" aria-label="Resize data catalog with left and right arrow keys"></button></aside>
 <main><div id="alert" role="alert" hidden></div>
-<div class="context" id="path">Data Catalog</div>
-<div class="headline"><div><h1>Wafer Analysis</h1><p id="source"></p></div><div class="tools"><button id="curves">P-chart Groups</button><button id="addGroup">+ Add Comparison</button></div></div>
+<div class="headline"><div><h1 id="path">Data Catalog</h1><p id="source"></p></div><div class="tools"><button id="chooseMetrics" disabled>Select Metrics</button><button id="curves">P-chart Groups</button><button id="addGroup">+ Add Comparison</button></div></div>
 <section aria-label="Metrics and limits" class="controls">
-<button id="chooseMetrics" disabled>Select Metrics</button><div class="groupnav" id="groupnav"></div>
+<div class="groupnav" id="groupnav"></div>
 <div class="selectors"><label class="metric"><span id="metricLabel">Current Metric</span><input id="findMetric" type="search" placeholder="Filter metrics" aria-label="Filter metrics"><select id="metric" aria-label="Analysis metric"></select></label>
-<label>Unit<select id="unit"></select></label><label>Lower Limit<input id="low" inputmode="decimal"></label><label>Upper Limit<input id="high" inputmode="decimal"></label></div>
-<div class="rulebar"><label><input id="failOnly" type="checkbox">Show Fails Only</label><label><input id="rerank" type="checkbox">Rank Fails Only</label><label id="syncLabel" hidden><input id="sync" type="checkbox">Sync Limits</label><span id="update" role="status"></span></div><details id="rulesPanel" hidden><summary>Group limits</summary><div id="groupRules" class="readout"></div></details></section>
-<div class="figures"><section class="figure"><div class="figurehead"><div><h2>Wafer Map</h2></div><select id="mapMode" aria-label="Map display"><option value="value">Measured Value</option><option value="status">Status</option><option value="summary">Multi-Metric Summary</option></select></div><div id="map" class="plot"></div><div id="mapHover" class="hover-readout" hidden></div><label id="observation" hidden>Observation<select id="observationPid"></select></label></section>
-<section class="figure probability"><div class="figurehead"><h2>Normal Probability Plot</h2><span id="pointCount"></span></div>
+<label>Unit<select id="unit" aria-label="Unit"></select></label><label>Lower Limit<input id="low" inputmode="decimal"></label><label>Upper Limit<input id="high" inputmode="decimal"></label></div>
+<div class="rulebar">
+<label>Distribution<select id="distribution" aria-label="Distribution"><option value="all">All · highlight fails</option><option value="fails">Fails · original ranks</option><option value="rerank">Fails · recalculate ranks</option></select></label><label id="syncLabel" hidden><input id="sync" type="checkbox">Sync Limits</label><button id="subset" hidden>Analyze selection</button><button id="resetSelection" hidden>Clear selection</button>
+<button id="restoreHidden" hidden>Show hidden</button><span id="update" role="status"></span></div><details id="rulesPanel" hidden><summary>Group limits</summary><div id="groupRules" class="readout"></div></details></section>
+<section class="overview" aria-label="Analysis summary" hidden>
+<div id="stats" aria-live="polite"></div>
+<div class="scopebar"><span id="scopeInfo"></span><div class="tools">
+<select id="exportScope" aria-label="Export scope"></select>
+<select id="format" aria-label="Export format"><option>CSV</option><option>XLSX</option></select><button id="download">Export</button></div></div></section>
+<div id="empty" class="notice" hidden></div>
+<div class="figures"><section class="figure"><div class="figurehead"><div><h2>Wafer Map</h2></div><select id="mapMode" aria-label="Map display"><option value="value">Measured Value</option><option value="status">Status</option><option value="summary">Multi-Metric Summary</option></select><button data-max="map" aria-label="Maximize wafer map">⤢</button></div><div id="colorKey"></div><div id="map" class="plot"></div><div id="mapHover" class="hover-readout" hidden></div><label id="observation" hidden>Observation<select id="observationPid"></select></label></section>
+<section class="figure probability"><div class="figurehead"><h2>Normal Probability Plot</h2><span id="pointCount"></span><button data-max="prob" aria-label="Maximize probability plot">⤢</button></div>
 <div class="plot-tools"><label class="point-size">Point size<input id="pointSize" type="range" min="1" max="12" value="6"><output for="pointSize" id="pointSizeValue">6 px</output></label>
-<label>Legend<select id="legendPosition"><option value="bottom">Bottom</option><option value="right">Right</option></select></label><button id="hidePoints" disabled title="Reset axes to restore hidden points">Hide selected</button></div>
-<div class="plot-frame"><div id="prob" class="plot" tabindex="0" aria-label="Normal probability plot"></div><button type="button" id="resizeChart" aria-label="Resize P-chart and wafer map" title="Resize both charts">&#10530;</button></div><div id="probHover" class="hover-readout"></div><div class="readout" id="probNote"></div></section></div>
-<section class="figure detail" aria-labelledby="boxHeading"><div class="figurehead"><h2 id="boxHeading">Box Plot</h2></div><div id="boxPlot" class="plot" tabindex="0" aria-labelledby="boxHeading"></div><div id="boxHover" class="hover-readout"></div></section>
-<section class="detail"><div class="detailhead"><div><h2>Measurement Details</h2><span id="rowCount"></span></div><div class="tools"><button id="subset" hidden>Analyze Selection</button><button id="resetSelection" hidden>Clear Selection</button><select id="format" aria-label="Export format"><option>CSV</option><option>XLSX</option></select><button id="download">Export Results ↓</button></div></div>
-<div class="tablewrap"><table><thead><tr><th>Group</th><th>PID</th><th>Die X</th><th>Die Y</th><th>Measured Value</th><th>Unit</th><th>Status</th><th>Source Metric</th><th>Source Cell</th></tr></thead><tbody id="rows"></tbody></table></div><div id="pager" hidden><button id="prevPage">Previous</button><span id="pageNumber"></span><button id="nextPage">Next</button></div></section></main></div>
+<label>Legend<select id="legendPosition"><option value="bottom">Bottom</option><option value="right">Right</option></select></label><button id="hidePoints" disabled title="Hide in distributions only. Keep original ranks.">Hide selected</button></div>
+<div class="plot-scroll"><div class="plot-frame"><div id="prob" class="plot" tabindex="0" aria-label="Normal probability plot"></div><button type="button" id="resizeChart" aria-label="Resize P-chart and wafer map" title="Resize both charts">&#10530;</button></div></div><div id="probHover" class="hover-readout"></div><div class="readout" id="probNote"></div></section></div>
+<section class="figure detail" aria-labelledby="boxHeading"><div class="figurehead"><h2 id="boxHeading">Box Plot</h2><button data-max="boxPlot" aria-label="Maximize box plot">⤢</button></div><div id="boxPlot" class="plot" tabindex="0" aria-labelledby="boxHeading"></div><div id="boxHover" class="hover-readout"></div></section>
+<section class="detail"><div class="detailhead"><div><h2>Measurement Details</h2><span id="rowCount"></span></div><span>Click a row to trace its die</span></div>
+<div class="tablewrap"><table><thead><tr><th>Group</th><th>PID</th><th>Die X</th><th>Die Y</th><th>Measured Value</th><th>Unit</th><th>Status</th><th>Quality</th><th>Reason</th><th>Source Metric</th><th>Source Cell</th></tr></thead><tbody id="rows"></tbody></table></div><div id="pager" hidden><button id="prevPage">Previous</button><span id="pageNumber"></span><button id="nextPage">Next</button></div></section></main></div>
 <dialog id="axisDialog" aria-labelledby="axisHeading"><form id="axisForm">
 <div class="dlghead"><h2 id="axisHeading">X-Axis Settings</h2><button type="button" data-close aria-label="Close">×</button></div>
 <p id="axisContext"></p>
@@ -50,7 +59,8 @@
 <details><summary>Headers, Worksheet, and Naming Rules</summary><div class="pair"><label>Metric Name Column<input id="nameCol" value="Parameter"></label><label>Header Row<input id="headerRow" type="number" value="1" min="1"></label><label>Worksheet Name<input id="sheet"></label><label>CSV Encoding<select id="encoding"><option>utf-8-sig</option><option>gb18030</option><option>utf-16</option></select></label><label>CSV Delimiter<select id="delimiter"><option value=",">Comma</option><option value="tab">Tab</option><option value=";">Semicolon</option></select></label></div>
 <label>Naming Template<input id="template" placeholder="{function}_{vt}_{drive}_{height}_{voltage}_{kind}"></label>
 <label>Attribute Column Mapping (optional JSON)<textarea id="columns" placeholder='{"Test Speed":"actual_speed","Cell Name":"cell"}'></textarea></label>
-<label>Manual Overrides (JSON by metric name or source row)<textarea id="overrides" placeholder='{"#12":{"metric":"ring_frequency","kind":"Measure"}}'></textarea></label></details>
+<label>Source unit mapping (optional JSON)<input id="unitMap" placeholder='{"vol.":"V"}'></label>
+<p>Only map a symbol after checking its meaning. This relabels source values without scaling.</p><label>Manual Overrides (JSON by metric name or source row)<textarea id="overrides" placeholder='{"#12":{"metric":"ring_frequency","kind":"Measure"}}'></textarea></label></details>
 <div class="pair"><label>Lot ID<input id="lot"></label><label>Wafer ID<input id="wafer"></label></div><label>Run Suffix<input id="postfix"></label>
 <label>Import Mode<select id="importMode"><option value="new">Add New Run</option><option value="revise">Revise Existing Run</option></select></label>
 <div id="previewInfo" class="notice" aria-live="polite"></div><div class="dlgfoot"><button id="preview" type="button">Preview File</button><button id="cancelJob" type="button" hidden>Cancel Import</button><button id="publish" class="solid" disabled>Confirm Import</button></div></form></dialog>
@@ -59,7 +69,16 @@
 <div class="pair"><label>Project<select id="peerProject"></select></label><label>Find a run<input id="peerRunSearch" type="search" placeholder="Lot, wafer, test type or run" autofocus></label></div>
 <p id="peerRunCount" role="status"></p>
 <div class="peer-runs"><table aria-label="Comparison runs"><thead><tr><th scope="col">Lot</th><th scope="col">Wafer</th><th scope="col">Test type</th><th scope="col">Run</th></tr></thead><tbody id="peerRuns"></tbody></table></div>
-<label>Filter Metrics<input id="peerSearch" type="search"></label><label>Metric<select id="peerMetric"></select></label><div class="tools"><button type="button" id="peerPrev" hidden>Previous</button><span id="peerStatus" role="status"></span><button type="button" id="peerNext" hidden>Next</button></div><label class="check"><input type="checkbox" id="equivalent">I verified that the design, metric definition, and required test conditions match</label><button class="solid">Add to Analysis</button></form></dialog>
+<label>Filter Metrics<input id="peerSearch" type="search"></label><label>Metric<select id="peerMetric"></select></label><div class="tools"><button type="button" id="peerPrev" hidden>Previous</button><span id="peerStatus" role="status"></span><button type="button" id="peerNext" hidden>Next</button></div>
+<div class="match-summary">
+  <span id="matchStatus" role="status"></span>
+  <button type="button" id="toggleDifferences" aria-controls="differences" aria-expanded="false" hidden>View details</button>
+</div>
+<div id="differences" hidden></div>
+<label id="peerSync" class="check" hidden><input type="checkbox" id="equivalent" disabled>
+  <span><strong>Sync Limits</strong> · I verified the design, metric definition and test conditions.</span>
+</label>
+<button class="solid">Add to Analysis</button></form></dialog>
 <dialog id="savedDialog"><div class="dlghead"><h2>Saved Views</h2><button data-close aria-label="Close">×</button></div><div id="savedList"></div><p class="saved-empty">No saved views.</p><div id="savedMessage" class="notice" role="alert"></div></dialog>
 <dialog id="saveDialog"><form id="saveForm"><div class="dlghead"><h2>Save Current View</h2><button type="button" data-close aria-label="Close">×</button></div><label>View Name<input id="viewName" required maxlength="100"></label><button class="solid">Save</button></form></dialog>
 </body></html>

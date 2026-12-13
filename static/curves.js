@@ -192,7 +192,7 @@ async function applyCurves(curves=builder.draft){
     row:d.rows[0],mapRow:d.rows.includes(d.mapRow)?d.mapRow:undefined,run:builder.run,unit,
     low:convert(d.low||"",d.unit||unit,unit),high:convert(d.high||"",d.unit||unit,unit),linked:false,matched:false}));
   model.active=0;model.subset=null;model.selected.clear();model.tablePage=0;
-  el("failOnly").checked=false;el("rerank").checked=false;el("findMetric").value="";
+  el("distribution").value="all";el("findMetric").value="";
   el("curveDialog").close();controls();await refresh();
 }
 el("curves").onclick=report(openCurves);

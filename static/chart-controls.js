@@ -140,9 +140,11 @@ async function hideSelectedPoints(){
 }
 async function resetProbability(){
   if(!model.ready)return;
-  probabilityView.hidden.clear();probabilityView.reset++;
+  probabilityView.reset++;
   await render();
 }
+el("pointSize").onchange=()=>recordState();
+el("restoreHidden").onclick=report(async()=>{probabilityView.hidden.clear();await render();});
 el("legendPosition").onchange=report(render);
 el("hidePoints").onclick=report(hideSelectedPoints);
 for(const id of ["prob","boxPlot"])el(id).addEventListener("keydown",report(async e=>{

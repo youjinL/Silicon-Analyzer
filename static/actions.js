@@ -14,7 +14,7 @@ function resetPreview(){model.preview=null;el("publish").disabled=true;setImport
 function templateDefault(){
   const old=model.runs.findLast(r=>r.project===el("project").value.trim()&&r.test_type===importTestType());
   const defaults=old?.options;
-  for(const [id,value] of [["template",defaults?.template||""],["columns",JSON.stringify(defaults?.columns||{})]]){
+  for(const [id,value] of [["template",defaults?.template||""],["unitMap",JSON.stringify(defaults?.unit_map||{})],["columns",JSON.stringify(defaults?.columns||{})]]){
     const field=el(id);
     if(defaults){
       field.value=value;
@@ -29,7 +29,7 @@ function templateDefault(){
 const formOptions=()=>({sheet:el("sheet").value.trim(),header:el("headerRow").value,
   name_column:el("nameCol").value.trim(),template:el("template").value.trim(),encoding:el("encoding").value,
   delimiter:el("delimiter").value==="tab"?"\t":el("delimiter").value,
-  columns:JSON.parse(el("columns").value||"{}"),overrides:JSON.parse(el("overrides").value||"{}")});
+  unit_map:JSON.parse(el("unitMap").value||"{}"),columns:JSON.parse(el("columns").value||"{}"),overrides:JSON.parse(el("overrides").value||"{}")});
 function previousRuns(){
   return model.runs.filter(r=>r.project===el("project").value.trim()&&r.test_type===importTestType()&&
      r.lot===el("lot").value.trim()&&r.wafer===el("wafer").value.trim());
@@ -46,6 +46,8 @@ async function preview(){
     const existing=previousRuns().map(r=>r.postfix||"First run").join(", ");
     const textRows=[v.n+" metrics, "+v.dies+" PIDs. Valid: "+v.quality.valid+", missing: "+v.quality.missing+", invalid: "+v.quality.invalid+".",
       "Template matches: "+v.matched+". Conflicts resolved by explicit columns: "+v.conflicts+".",...v.samples.slice(0,2).map(p=>p.name+" "+p.unit+" "+JSON.stringify(p.attrs))];
+    if(v.duplicate_names)textRows.push(v.duplicate_names+" duplicate metric names. Check source rows before comparing.");
+    textRows.push("Source units: "+Object.keys(v.units).map(u=>u||"(missing)").join(", "));
     if(existing)textRows.push("Existing runs: "+existing+". Enter a unique suffix to add a run.");
     if(v.sheets)textRows.push("Worksheets: "+v.sheets.join(", ")+". Selected: "+v.sheet);
     textRows.push(...v.issues);setImportPreview(textRows.join("\n"));el("publish").disabled=false;
@@ -82,35 +84,38 @@ async function publish(e){
   finally{el("cancelJob").hidden=true;lockImport(false);}
 }
 let peerRequest=0,peerRunId=null,peerCatalog=[];
-function autoMatch(p,run){
-  const base=model.groups[0],a=metric(base),ra=source(base.run),rb=source(run);
-  if(!a||base.customId||base.rows?.length>1||p.customId||!sameDimension(a.unit,p.unit))return false;
-  const sameName=a.name===p.name&&ra.project===rb.project&&ra.test_type===rb.test_type;
-  const sameMetric=a.attrs.metric&&a.attrs.metric===p.attrs.metric;
-  if(!sameName&&!sameMetric)return false;
-  const required=new Map([
-    ["DFT DC Test",["pin","bias"]],
-    ["DFT AC Test",["pattern","actual_speed"]],
-    ["DFT Chain Test",["actual_speed"]]
-  ]);
-  for(const key of new Set([...(required.get(ra.test_type)||[]),...(required.get(rb.test_type)||[])])){
-    if(!a.attrs[key]||a.attrs[key]!==p.attrs[key])return false;
-  }
-  const ignore=new Set(["highl","lowl","tests#"]);
-  const keys=new Set([...Object.keys(a.attrs),...Object.keys(p.attrs)]);
-  if([...keys].some(k=>!ignore.has(k)&&a.attrs[k]!==p.attrs[k]))return false;
-  return Boolean(sameName||((a.attrs.design||a.attrs.cell)&&(a.attrs.kind)));
-}
 const peerPageSize=100;
 let peerMatches=[],peerOffset=0;
 function selectedPeer(){
   const index=el("peerMetric").selectedIndex;
   return index<0?null:peerMatches[peerOffset+index];
 }
+function setPeerDetails(plan){
+  const panel=el("differences"),toggle=el("toggleDifferences");
+  panel.hidden=!plan;
+  toggle.setAttribute("aria-expanded",String(!!plan));
+  toggle.textContent=plan?"Hide details":"View details";
+  panel.replaceChildren();
+  if(!plan)return;
+  panel.append(node("strong","Baseline A → Candidate"));
+  if(plan.composite)panel.append(node("p","Check all members. Baseline conditions refer to the first member."));
+  const list=node("dl");
+  for(const [field,left,right] of plan.differences){
+    list.append(node("dt",field),node("dd",left+" → "+right));
+  }
+  panel.append(list);
+}
 function peerCheck(){
-  const p=selectedPeer();
-  el("equivalent").checked=Boolean(p&&autoMatch(p,peerRunId));
-  el("equivalent").disabled=!p||!sameDimension(metric(model.groups[0]).unit,p.unit);
+  const p=selectedPeer(),base=model.groups[0];
+  const plan=p&&comparisonPlan(base,metric(base),p,source(base.run).test_type,source(peerRunId).test_type);
+  setPeerDetails(null);
+  text("matchStatus",plan?.status||"");
+  el("matchStatus").className=!plan?.canSync?"":plan.differences.length?"review":"compatible";
+  const toggle=el("toggleDifferences");
+  toggle.hidden=!plan?.differences.length;
+  toggle.onclick=()=>setPeerDetails(el("differences").hidden?plan:null);
+  el("equivalent").checked=false;
+  el("peerSync").hidden=el("equivalent").disabled=!plan?.canSync;
   el("groupForm").querySelector("button.solid").disabled=!p;
 }
 function showPeerPage(preferred){
@@ -204,21 +209,27 @@ async function addPeer(e){
     low:"",high:"",matched:false,linked:false}:group(run,p);
   g.comparison=true;
   const base=model.groups[0];
-  if(el("equivalent").checked){
-    base.matched=true;if(model.groups.length===1)base.linked=true;
-    g.matched=true;g.linked=base.linked;
-    if(g.linked){g.unit=base.unit;g.low=base.low;g.high=base.high;}
+  g.verification="Independent";
+  if(el("equivalent").checked&&!el("equivalent").disabled){
+    base.verification=g.verification="Engineer verified";
+    base.matched=g.matched=true;
+    // Join the existing sync group without overwriting independently edited limits.
+    const reference=model.groups.find(other=>other.linked)||base;
+    reference.linked=g.linked=true;
+    g.unit=reference.unit;g.low=reference.low;g.high=reference.high;
   }
   model.groups.push(g);model.active=model.groups.length-1;model.subset=null;
   el("groupDialog").close();el("findMetric").value="";controls();await refresh();
 }
 async function download(){
   if(!model.ready)return;
-  const rows=visibleRows();
+  const scope=el("exportScope").value;
+  const rows=visibleRows(scope);
+  if(!rows.length)return;
   const fmt=el("format").value.toLowerCase();
   const group_ids={};
   for(const {i,p} of rows)(group_ids[i]??=[]).push(p.record_id);
-  const resp=await post("/api/export",{snapshot:model.result.snapshot,group_ids,format:fmt});
+  const resp=await post("/api/export",{snapshot:model.result.snapshot,group_ids,scope,format:fmt});
   const url=URL.createObjectURL(await resp.blob()),a=node("a");a.href=url;a.download="silicon-measurements."+fmt;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);
 }
@@ -227,10 +238,7 @@ async function restore(view){
     if(!source(g.run))throw Error("A run referenced by this view is no longer in the catalog.");
     await parameters(g.run);
   }
-  probabilityView.hidden.clear();
-  model.groups=view.groups;model.active=0;model.selected=new Set(view.ids);model.subset=view.subset??null;
-  el("rerank").checked=view.rerank;el("failOnly").checked=view.failOnly;el("mapMode").value=view.mapMode;
-  el("findMetric").value="";el("savedDialog").close();controls();await refresh();
+  applyView(view);el("savedDialog").close();await refresh();
 }
 async function showSaved(){
   const entries=await (await api("/api/views?entries=1")).json();
@@ -265,7 +273,7 @@ el("import").onclick=()=>{
   el("importDialog").showModal();
 };
 el("preview").onclick=preview;el("importForm").onsubmit=publish;
-for(const id of ["upload","headerRow","nameCol","template","sheet","encoding","delimiter","columns","overrides"])el(id).oninput=resetPreview;
+for(const id of ["upload","headerRow","nameCol","template","sheet","encoding","delimiter","columns","overrides","unitMap"])el(id).oninput=resetPreview;
 el("upload").onchange=()=>{fileIndex=0;batchInfo();resetPreview();};
 el("project").onchange=templateDefault;el("test").onchange=templateDefault;
 el("test").oninput=resetPreview;
@@ -275,15 +283,18 @@ el("metric").onchange=report(async()=>{
   const g=current(),value=el("metric").value;
   if(g.rows){g.mapRow=value==="merged"?value:Number(value);if(model.ready)await render();return;}
   const p=model.params.get(g.run).find(v=>v.rownum===Number(value));
-  model.groups[model.active]=group(g.run,p);
-  if(model.active===0)model.groups.forEach(v=>{v.matched=false;v.linked=false;});
+  model.groups[model.active]={...group(g.run,p),comparison:g.comparison};
+  if(model.active===0||model.groups.filter(v=>v.matched).length<2)resetComparison();
   model.selected.clear();model.subset=null;controls();await refresh();
 });
-el("unit").onchange=()=>{
+el("unit").onchange=report(()=>{
   const g=current(),unit=el("unit").value;
-  for(const k of ["low","high"])g[k]=convert(g[k],g.unit,unit);
+  try{
+    const low=convert(g.low,g.unit,unit),high=convert(g.high,g.unit,unit);
+    Object.assign(g,{low,high});
+  }catch(e){el("unit").value=unitKey(g.unit);throw e;}
   g.unit=unit;controls();queue();
-};
+});
 el("sync").onchange=()=>{
   const g=current();g.linked=el("sync").checked;
   if(g.linked){
@@ -294,7 +305,7 @@ el("sync").onchange=()=>{
   queue();
 };
 el("low").oninput=limits;el("high").oninput=limits;
-el("failOnly").onchange=report(render);el("rerank").onchange=queue;el("mapMode").onchange=report(render);
+el("distribution").onchange=queue;el("mapMode").onchange=report(render);
 el("resetSelection").onclick=()=>{model.selected.clear();refreshSelection();};
 el("prevPage").onclick=()=>{model.tablePage--;table();};el("nextPage").onclick=()=>{model.tablePage++;table();};
 el("subset").onclick=report(async()=>{
@@ -316,7 +327,7 @@ el("download").onclick=report(download);el("openSaved").onclick=report(showSaved
 el("saveView").onclick=()=>{el("viewName").value=label(source(current().run));el("saveDialog").showModal();};
 el("saveForm").onsubmit=report(async e=>{
   e.preventDefault();
-  await post("/api/views",{...settings(),name:el("viewName").value,ids:[...model.selected],failOnly:el("failOnly").checked,mapMode:el("mapMode").value});
+  await post("/api/views",{...viewState(),name:el("viewName").value});
   el("saveDialog").close();
 });
 setReady(false);

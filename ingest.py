@@ -10,6 +10,8 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
+from engineering_units import UNITS
+
 META = {"SBIN", "HBIN", "DIE_X", "DIE_Y", "SITE", "TIME", "TOTAL_TESTS", "LOT_ID", "WAFER_ID"}
 STANDARD = {"parameter", "tests#", "unit", "highl", "lowl"}
 SAMPLE_PATTERN = "{function}_{vt}_{drive}_{height}_{voltage}_{kind}"
@@ -107,6 +109,10 @@ def scan(path: Path, options, consume=None):
         if not isinstance(overrides,dict) or any(not isinstance(v,dict) or
             any(k not in ATTRS or not isinstance(val,str) for k,val in v.items()) for v in overrides.values()):
             raise ValueError("Map each metric name or #row number to a JSON object of attributes.")
+        unit_map = options.get("unit_map", {})
+        if not isinstance(unit_map, dict) or any(not isinstance(v, str) or v not in UNITS for v in unit_map.values()):
+            raise ValueError("Map source units to supported symbols such as V or mV.")
+        names, units = Counter(), Counter()
         unused = set(overrides)
         attr_cols = {i: mapping.get(headers[i], ALIASES.get(k, k)) for i, k in enumerate(keys)
                      if k and i != name_col and i not in pids and k not in STANDARD}
@@ -151,6 +157,13 @@ def scan(path: Path, options, consume=None):
                 if status == "invalid" and len(examples) < 10:
                     examples.append(f"{row_no} / {headers[pids[j]]} = {value[:40]}")
             unit = values[unit_col] if unit_col is not None else ""
+            names[name] += 1
+            units[unit] += 1
+            # Reserve provenance for the importer even if a source column has this name.
+            attrs.pop("_original_unit", None)
+            if unit in unit_map:
+                attrs["_original_unit"] = unit
+                unit = unit_map[unit]
             if len(samples) < 4:
                 samples.append(dict(name=name, row=row_no, unit=unit, attrs=attrs))
             if consume:
@@ -182,5 +195,6 @@ def scan(path: Path, options, consume=None):
                     dev[field] = None
             devices.append(dict(dev, pid=headers[i], col=i + 1))
         return dict(**ids, sheet=sheet, n=total, dies=len(devices), devices=devices,
-                    quality=quality, samples=samples, issues=examples, matched=matched,
+                    quality=quality, duplicate_names=sum(c > 1 for c in names.values()),
+                    units=units, samples=samples, issues=examples, matched=matched,
                     conflicts=conflicts, fields=list(attr_cols.values()))

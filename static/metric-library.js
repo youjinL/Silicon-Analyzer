@@ -36,7 +36,7 @@ function drawMetricList(){
       }else picker.selected.delete(item.key);
       metricCount(matches);
     };
-    labelNode.append(check,document.createTextNode((item.customId?"Custom · ":"")+item.name+" "+item.unit));
+    labelNode.append(check,document.createTextNode((item.customId?"Custom · ":"")+item.name+" "+item.unit+(item.customId?"":" ["+item.row+"]"+(item.duplicate?" · duplicate name":""))));
     line.append(labelNode);
     if(item.customId){
       const del=node("button","Delete");
@@ -47,7 +47,7 @@ function drawMetricList(){
           picker.items=picker.items.filter(p=>p.key!==item.key);picker.selected.delete(item.key);
           if(model.groups.some(g=>g.customId===item.customId)){
             model.groups=model.groups.filter(g=>g.customId!==item.customId);
-            model.active=0;model.subset=null;model.selected.clear();
+            resetComparison();model.active=0;model.subset=null;model.selected.clear();
             if(model.groups.length){controls();await refresh();}else await openRun(picker.run);
           }
           drawMetricList();
@@ -89,7 +89,7 @@ async function applyMetrics(){
       curve:m.name,customId:m.customId||null,unit:prev?.unit||m.unit};
   }).concat(picker.other);
   if(!groups.length||groups.length>20)return;
-  model.groups=groups;model.active=0;model.tablePage=0;model.selected.clear();model.subset=null;
+  model.groups=groups;resetComparison();model.active=0;model.tablePage=0;model.selected.clear();model.subset=null;
   el("findMetric").value="";el("metricsDialog").close();controls();await refresh();
 }
 el("chooseMetrics").onclick=report(chooseMetrics);

@@ -18,7 +18,8 @@ from plotly.offline import get_plotlyjs
 
 import database as catalog
 import grouping_agent
-from analysis_service import analyze, die_summary, scale_unit
+from analysis_service import analyze, die_summary, RULE_VERSION
+from engineering_units import conversion, UNITS, ALIASES
 from ingest import SAMPLE_PATTERN, file_hash, scan
 
 app = Flask(__name__)
@@ -111,7 +112,8 @@ def too_large(error):
 
 @app.get("/")
 def index():
-    return render_template("index.html", grouping_model=grouping_agent.configured_model())
+    return render_template("index.html", grouping_model=grouping_agent.configured_model(),
+                           unit_registry=dict(units=UNITS, aliases=ALIASES))
 
 
 @app.get("/assets/plotly.js")
@@ -195,7 +197,7 @@ def save_custom_metric(db, revision, spec, *, reuse=False):
         batch = members[start:start+500]
         slots = ",".join("?" for _ in batch)
         for row in db.execute(f"SELECT unit FROM parameters WHERE run=? AND rownum IN ({slots})", (revision, *batch)):
-            scale_unit(row["unit"], unit)
+            conversion(row["unit"], unit)
             found += 1
     if found != len(members) or not db.execute("SELECT 1 FROM revisions WHERE id=?", (revision,)).fetchone():
         raise ValueError("A metric or the wafer data revision is no longer available.")
@@ -242,7 +244,7 @@ def propose_custom_metrics(revision):
             records = db.execute(f"""SELECT rownum,name,attrs,unit FROM parameters
                                      WHERE run=? AND rownum IN ({slots}) ORDER BY rownum""", (revision, *batch))
             for item in records:
-                scale_unit(item["unit"], unit)
+                conversion(item["unit"], unit)
                 candidates.append(dict(row=item["rownum"], name=item["name"], unit=item["unit"],
                                        attrs=json.loads(item["attrs"])))
     if len(candidates) != len(rows):
@@ -311,8 +313,12 @@ def delete_wafer(revision):
                 if not kept:
                     db.execute("DELETE FROM saved_views WHERE id=?",(v["id"],))
                     continue
+                if kept[0] != settings["groups"][0] or sum(bool(g.get("matched")) for g in kept) < 2:
+                    for g in kept:
+                        for flag in ("matched", "linked", "verification"):
+                            g.pop(flag, None)
                 settings["groups"]=kept
-                for field in ("subset","ids"):
+                for field in ("subset","ids","hidden"):
                     if settings.get(field) is not None:
                         settings[field]=[rid for rid in settings[field] if rid.split(":",1)[0] not in deleted]
                 db.execute("UPDATE saved_views SET settings=? WHERE id=?",(json.dumps(settings),v["id"]))
@@ -411,24 +417,50 @@ def delete_view(view_id):
 @app.post("/api/export")
 def export():
     form = request.get_json()
-    groups = analyze(signer.loads(form["snapshot"]))
+    settings = signer.loads(form["snapshot"])
+    groups = analyze(settings)
     selection = set(form["ids"]) if form.get("ids") is not None else None
     group_selection = {k:set(v) for k,v in form.get("group_ids",{}).items()}
     rows = []
     extra = set()
+    scope = form.get("scope", "selected" if selection is not None or "group_ids" in form else "all")
+    if scope not in ("all", "selected", "displayed", "filtered", "failed", "hidden", "details", "die"):
+        raise ValueError("Invalid export scope.")
+    if scope in ("selected", "hidden", "displayed", "filtered", "details", "die") and not (
+            selection is not None or "group_ids" in form):
+        raise ValueError("Explicit record IDs are required for this export scope.")
     for g in groups:
         selected = group_selection.get(str(g["group"]), set()) if "group_ids" in form else selection
+        die_index = {(d["x"], d["y"]): d for d in g["dies"]}
         for member in g["members"].values():
             extra.update(member["attrs"])
         for p in g["points"]:
+            if scope == "failed" and p["status"] != "Fail":
+                continue
+            if scope == "displayed" and "rank" not in p:
+                continue
             if selected is not None and p["record_id"] not in selected:
                 continue
             member = g["members"][p["rownum"]]
             attrs = member["attrs"]
-            rows.append({**attrs, **g["common"], **p, "raw_parameter":member["name"],
+            common = g["common"]
+            die = die_index.get((p["die_x"], p["die_y"]), {})
+            rows.append({**attrs, **common, **p, "raw_parameter":member["name"],
+                         "group_die_status":die.get("status", "Unmapped"),
+                         "group_die_reason":die.get("reason", "Missing coordinates"),
+                         "group_id":g["group"]+1, "curve":common.get("curve", ""),
+                         "group_name":common.get("curve",common["raw_parameter"]),
+                         "original_unit":member["original_unit"], "source_unit":member["unit"],
+                         "export_scope":scope, "rule_version":RULE_VERSION,
+                         "comparison":settings["groups"][g["group"]].get("verification",""),
+                         "rank_basis":"failed" if settings.get("rerank") else "valid",
+                         "subset_active":settings.get("subset") is not None,
                          "metric":attrs.get("metric",member["name"]), "result_kind":attrs.get("kind","")})
-    fields = list(groups[0]["common"]) + ["record_id","pid","die_x","die_y","value","raw","status","source_cell"]
-    fields += sorted(extra-set(fields))
+    fields = ("group_id group_name curve project test_type lot_id wafer_id run_postfix run_id revision_id "
+              "raw_parameter metric result_kind unit low_limit high_limit source_file source_sheet source_cell "
+              "rownum record_id pid die_x die_y site sbin hbin value raw original_unit source_unit quality "
+              "status reason group_die_status group_die_reason margin rank probability comparison rank_basis subset_active export_scope rule_version").split()
+    fields += sorted(extra - set(fields) - {"_original_unit"})
     buf = io.BytesIO()
     fmt = form.get("format", "csv")
     if fmt == "xlsx":
@@ -439,7 +471,7 @@ def export():
             cells = []
             for key in fields:
                 value = row.get(key)
-                if key in ("value","low_limit","high_limit") and value not in (None,""):
+                if key in ("value","low_limit","high_limit","margin") and value not in (None,""):
                     value = float(value)
                 cell = WriteOnlyCell(ws, value=value)
                 if isinstance(value,str):
@@ -447,10 +479,11 @@ def export():
                 cells.append(cell)
             ws.append(cells)
         meta = wb.create_sheet("Analysis")
-        meta.append(["group","revision_id","parameter","unit","low_limit","high_limit"])
+        meta.append(["group","revision_id","parameter","unit","low_limit","high_limit","scope","rule_version","rank_basis"])
         for g in groups:
             c = g["common"]
-            values = [g["group"]+1,c["revision_id"],c.get("curve",c["raw_parameter"]),c["unit"],c["low_limit"],c["high_limit"]]
+            values = [g["group"]+1,c["revision_id"],c.get("curve",c["raw_parameter"]),c["unit"],c["low_limit"],c["high_limit"],
+                      scope,RULE_VERSION,"failed" if settings.get("rerank") else "valid"]
             cells = [WriteOnlyCell(meta,value=v) for v in values]
             for cell in cells:
                 if isinstance(cell.value,str):

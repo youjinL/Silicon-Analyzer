@@ -1,23 +1,24 @@
 import json
 from collections import Counter, defaultdict
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from statistics import NormalDist, median
 
 from openpyxl.utils import get_column_letter
 
 from database import session
+from engineering_units import canonical, conversion, convert_value, UNITS
 from ingest import decimal_value
 
-FREQ = {"hz": 1, "khz": 1000, "mhz": 1000000, "ghz": 1000000000}
 NORMAL = NormalDist()
+RULE_VERSION = "2"
 
 
 def scale_unit(source, target):
-    if source.casefold() == target.casefold():
-        return Decimal(1)
-    if source.casefold() in FREQ and target.casefold() in FREQ:
-        return Decimal(FREQ[source.casefold()]) / FREQ[target.casefold()]
-    raise ValueError("These units cannot be converted.")
+    """Compatibility helper for existing callers expecting a multiplicative scale."""
+    factor, offset = conversion(source, target)
+    if offset:
+        raise ValueError("Temperature conversion requires an offset. Use convert_value.")
+    return factor
 
 
 def limit(raw):
@@ -38,6 +39,20 @@ def analyze(settings):
     with session() as db:
         for num, group in enumerate(groups):
             output.append(analyze_group(db, num, group, subset, settings.get("rerank")))
+    linked = []
+    for group, result in zip(groups, output):
+        if group.get("linked") or group.get("matched"):
+            if group.get("verification") != "Engineer verified" or not group.get("matched"):
+                raise ValueError("Verify comparison conditions before sharing limits or axes.")
+            unit = result["common"]["unit"]
+            if canonical(unit) not in UNITS:
+                raise ValueError("Map the source unit before linking comparison groups.")
+            transform = conversion(unit, output[0]["common"]["unit"])
+            if group.get("linked"):
+                linked.append(tuple(convert_value(v, transform) if v is not None else None
+                                    for v in (limit(group.get("low")), limit(group.get("high")))))
+    if len(set(linked)) > 1:
+        raise ValueError("Synchronized limits must be equivalent in the same unit.")
     return output
 
 
@@ -65,24 +80,34 @@ def analyze_group(db, num, group, subset, fail_only):
         for param in params:
             n = param["rownum"]
             attrs = json.loads(param["attrs"])
-            members[n] = dict(name=param["name"], attrs=attrs, unit=param["unit"])
+            members[n] = dict(name=param["name"], attrs=attrs, unit=param["unit"],
+                              original_unit=attrs.get("_original_unit", param["unit"]))
             if unit is None:
                 unit = param["unit"]
-            factor = scale_unit(param["unit"], unit)
+            transform = conversion(param["unit"], unit)
             for dev, raw in zip(info["devices"], json.loads(param["readings"]), strict=True):
                 rid = f"{revision}:{n}:{dev['col']}"
                 if subset is not None and rid not in subset:
                     continue
                 value = decimal_value(raw)
                 status = "Unknown"
+                quality = "Valid" if value is not None else "Missing" if not raw else "Invalid"
+                reason = "Blank reading" if not raw else "Invalid numeric reading"
+                margin = None
                 if value is not None:
-                    with localcontext() as ctx:
-                        ctx.prec = max(32, len(value.as_tuple().digits) + 12)
-                        value *= factor
+                    value = convert_value(value, transform)
+                    if value and abs(value.adjusted()) > 307:
+                        raise ValueError("Value outside the display range. Choose another unit.")
+                    reason = "No limits set"
                     if low is not None or high is not None:
+                        reason = ""
+                        margin = str(min(x for x in (value-low if low is not None else None,
+                                                    high-value if high is not None else None) if x is not None))
                         fail = (low is not None and value < low) or (high is not None and value > high)
                         status = "Fail" if fail else "Pass"
                 points.append(dict(record_id=rid, rownum=n, pid=dev["pid"], die_x=dev["die_x"], die_y=dev["die_y"],
+                                   quality=quality, reason=reason, margin=margin,
+                                   site=dev.get("site",""), sbin=dev.get("sbin",""), hbin=dev.get("hbin",""),
                                    raw=raw, value=str(value) if value is not None else None, status=status,
                                    source_cell=f"{get_column_letter(dev['col'])}{n}"))
     if len(members) != len(rows):
@@ -102,27 +127,34 @@ def analyze_group(db, num, group, subset, fail_only):
                   source_file=row["file"],source_sheet=info["sheet"])
     if "rows" in group:
         common["curve"] = str(group.get("curve") or first["name"])
-    return dict(group=num, common=common, attrs=attrs, members=members, points=points,
-                counts=Counter(p["status"] for p in points),
-                stats=dict(min=min(vals),max=max(vals),median=median(vals)) if vals else {})
+    result = dict(group=num, common=common, attrs=attrs, members=members, points=points,
+                  counts=Counter(p["status"] for p in points),
+                  stats=dict(min=min(vals),max=max(vals),median=median(vals)) if vals else {})
+    result["dies"] = die_summary([result])
+    return result
 
 
 def die_summary(groups):
-    """Summarize selected parameters within each run without merging equal coordinates across wafers."""
+    """Require every (group, member row) even for a selected subset; fail dominates."""
     by_run = defaultdict(list)
     for group in groups:
         by_run[group["common"]["revision_id"]].append(group)
     summary = []
     for run, subset in by_run.items():
-        dies = defaultdict(lambda: defaultdict(list))
+        expected = sum(len(g["members"]) for g in subset)
+        dies = defaultdict(list)
         for g in subset:
             for p in g["points"]:
                 if p["die_x"] is not None and p["die_y"] is not None:
-                    dies[p["die_x"],p["die_y"]][g["group"]].append(p)
-        for (x,y), by_group in dies.items():
-            hits = [p for items in by_group.values() for p in items]
-            status = "Fail" if any(p["status"] == "Fail" for p in hits) else "Unknown"
-            if len(by_group) == len(subset) and all(p["status"] == "Pass" for p in hits):
-                status = "Pass"
-            summary.append(dict(run=run,x=x,y=y,status=status,ids=[p["record_id"] for p in hits]))
+                    dies[p["die_x"], p["die_y"]].append((g["group"], p))
+        for (x, y), hits in dies.items():
+            present = len({(index, p["rownum"]) for index, p in hits})
+            reasons = sorted({p["reason"] for _, p in hits if p["reason"]})
+            if present < expected:
+                reasons.append(f"Missing {expected-present} of {expected} required members")
+            failed = sum(p["status"] == "Fail" for _, p in hits)
+            status = "Fail" if failed else "Unknown" if reasons else "Pass"
+            summary.append(dict(run=run, x=x, y=y, status=status, reason=" · ".join(reasons),
+                                present=present, expected=expected, failed=failed,
+                                ids=list(dict.fromkeys(p["record_id"] for _, p in hits))))
     return summary

@@ -58,7 +58,7 @@ function paintSelection(div){
 }
 function refreshSelection(){
   model.tablePage=0;table();for(const id of ["map","prob","boxPlot"])paintSelection(el(id));
-  updateObservationPicker();updateHideButton();
+  updateObservationPicker();updateHideButton();recordState();
 }
 function updateObservationPicker(){
   const field=el("observation"),sel=el("observationPid");
